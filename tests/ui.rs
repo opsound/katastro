@@ -1003,6 +1003,122 @@ fn chart_lines(
         .collect()
 }
 
+fn y_axis_labels<'a>(h: &'a Harness<'_, State>, score: bool) -> Vec<(&'a str, eframe::egui::Rect)> {
+    let plot = h.get_by_label(chart_label(score)).rect();
+    let mut labels: Vec<_> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|shape| {
+            let eframe::egui::Shape::Text(text) = &shape.shape else {
+                return None;
+            };
+            let rect = eframe::egui::Rect::from_min_size(text.pos, text.galley.size());
+            ((plot.left() - 12.0..=plot.left()).contains(&rect.right())
+                && plot.y_range().contains(rect.center().y)
+                && shape.clip_rect.contains_rect(rect))
+            .then_some((text.galley.text(), rect))
+        })
+        .collect();
+    labels.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    assert!(
+        labels.windows(2).all(|p| p[0].1.bottom() <= p[1].1.top()),
+        "vertical labels overlap: {labels:?}"
+    );
+    labels
+}
+
+#[test]
+fn review_score_axis_labels_intermediate_leads_as_the_range_changes() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut h = variation_state(temp.path()).harness(vec2(1200.0, 860.0));
+    for (low, high) in [(-5.0, 5.0), (-6.0, 6.0), (-36.0, 78.0)] {
+        for (id, lead) in [(0, low), (1, high)] {
+            h.state_mut()
+                .snapshot
+                .values
+                .get_mut(&id)
+                .unwrap()
+                .score_lead = lead;
+        }
+        h.run();
+        let labels = y_axis_labels(&h, true);
+        let values: Vec<f64> = labels
+            .iter()
+            .map(|(text, _)| text.replace('−', "-").parse().unwrap())
+            .collect();
+        assert!(
+            values.contains(&0.0)
+                && values.iter().any(|&v| low < v && v < 0.0)
+                && values.iter().any(|&v| 0.0 < v && v < high),
+            "expected intermediate point labels on both sides of zero for {low} to {high}, saw {values:?}"
+        );
+        let lines = chart_lines(&h, true, game_chart_color(true));
+        let (bottom, top) = (lines[0][0].y, lines[0][1].y);
+        for ((_, rect), value) in labels.iter().zip(values) {
+            let expected_y = bottom + (top - bottom) * ((value - low) / (high - low)) as f32;
+            assert!(
+                (rect.center().y - expected_y).abs() < 1.5,
+                "misplaced {value}-point label"
+            );
+        }
+    }
+}
+
+#[test]
+fn review_winrate_axis_centers_even_games_and_labels_each_players_advantage() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut state = variation_state(temp.path());
+    state.review.select(2).unwrap();
+    state.sync();
+    for (id, chance) in [1.0, 0.75, 0.5, 0.25, 0.0].into_iter().enumerate() {
+        state.snapshot.values.get_mut(&id).unwrap().winrate = chance;
+    }
+    let mut h = state.harness(vec2(1200.0, 860.0));
+    let labels = y_axis_labels(&h, false);
+    let lines = chart_lines(&h, false, game_chart_color(false));
+    assert_eq!(lines[0].len(), 5);
+    assert!(lines[0].windows(2).all(|pair| pair[0].y < pair[1].y));
+    for (point, expected) in
+        lines[0]
+            .iter()
+            .zip(["Black 100%", "Black 50%", "0", "White 50%", "White 100%"])
+    {
+        let (_, rect) = labels
+            .iter()
+            .find(|(text, _)| *text == expected)
+            .unwrap_or_else(|| panic!("missing {expected} on the winrate axis: {labels:?}"));
+        assert!(
+            (point.y - rect.center().y).abs() < 1.5,
+            "wrong winrate at {expected}"
+        );
+    }
+    let plot = h.get_by_label("Winrate chart").rect();
+    assert!((lines[0][2].y - plot.center().y).abs() < 1.5);
+    let score_plot = h.get_by_label("Score lead chart").rect();
+    assert!(
+        (plot.left() - score_plot.left()).abs() < 1.0,
+        "the wider winrate labels shifted the move axis relative to the score chart"
+    );
+
+    let top_label = labels.first().unwrap().1.center();
+    let drag_to = top_label + vec2(0.0, 24.0);
+    h.hover_at(top_label);
+    h.step();
+    h.drag_at(top_label);
+    h.step();
+    h.hover_at(drag_to);
+    h.step();
+    h.drop_at(drag_to);
+    h.run();
+    assert!(
+        y_axis_labels(&h, false)
+            .iter()
+            .any(|(text, rect)| *text == "0" && (rect.center().y - plot.center().y).abs() < 1.5),
+        "dragging the winrate axis moved even odds away from the midline"
+    );
+}
+
 fn chart_position(
     prefix: &[eframe::egui::Pos2],
     score: bool,
@@ -1458,7 +1574,7 @@ fn analysis_column_stays_fixed_when_playing_and_refining_a_variation() {
     );
     let mut h = state.harness(vec2(1200.0, 1000.0));
     let score = h.get_by_label("SCORE LEAD · POINTS").rect();
-    let winrate = h.get_by_label("WINRATE · BLACK %").rect();
+    let winrate = h.get_by_label("WINRATE ADVANTAGE").rect();
     h.get_by_label("Play D6").click();
     h.run();
     let selected = h.state().snapshot.document.as_ref().unwrap().selected;
@@ -1467,7 +1583,7 @@ fn analysis_column_stays_fixed_when_playing_and_refining_a_variation() {
         score,
         "awaiting analysis moved the score chart"
     );
-    assert_eq!(h.get_by_label("WINRATE · BLACK %").rect(), winrate);
+    assert_eq!(h.get_by_label("WINRATE ADVANTAGE").rect(), winrate);
     for visits in [1, 64, 256] {
         h.state_mut().snapshot.values.insert(
             selected,
@@ -1482,7 +1598,7 @@ fn analysis_column_stays_fixed_when_playing_and_refining_a_variation() {
         );
         h.run();
         assert_eq!(h.get_by_label("SCORE LEAD · POINTS").rect(), score);
-        assert_eq!(h.get_by_label("WINRATE · BLACK %").rect(), winrate);
+        assert_eq!(h.get_by_label("WINRATE ADVANTAGE").rect(), winrate);
     }
 }
 

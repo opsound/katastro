@@ -224,7 +224,8 @@ pub(super) fn analysis_details(
     ui.label(caption("SCORE LEAD · POINTS").strong());
     chart(ui, snapshot, true, out);
     ui.add_space(8.0);
-    ui.label(caption("WINRATE · BLACK %").strong());
+    ui.label(caption("WINRATE ADVANTAGE").strong())
+        .on_hover_text("Black’s win probability minus White’s. Zero is an even game.");
     chart(ui, snapshot, false, out);
     ui.label(caption(
         "Click a curve to navigate · gold shows your variation.",

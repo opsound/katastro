@@ -988,3 +988,13 @@ Restoring the synthesized knock for the second move failed the contact check. Fr
 The shuffle test also caught two temporary changes to the draw order. Keeping the same order after the first group made every group identical. Shuffling the full set without excluding the preceding strike allowed a back-to-back repeat. Both changes were restored.
 
 Formatting, strict workspace Clippy, and the workspace test suite passed with the shuffle enabled. The separate AppKit playback check passed on macOS. All three recordings were present in the rebuilt app and its code signature verified.
+
+## Review chart scales
+
+At 1200×860 the original points axis showed only zero for leads from −5 to +5. The review UI test now reads the painted labels for three ranges, including fractional ticks and a game spanning −36 to +78 points. It checks for an intermediate value on each side of zero, verifies each label against the curve, and checks that the labels fit without overlap. Restoring the default grid reproduced the zero-only scale. Rounding the fractional ticks misplaced a label.
+
+The winrate chart shows the difference between the players’ win probabilities. The UI test plots five positions from certain Black win to certain White win and checks the labels against the curve. Equal chances align with zero at the midpoint. A 75% chance for Black aligns with **Black 50%** halfway up, and a 75% chance for White aligns with **White 50%** halfway down. Restoring the raw Black percentage failed the label alignment check. Re-enabling vertical axis zoom let a drag move even odds off center and failed the pointer test.
+
+Both charts reserve room for the widest winrate label so their move axes line up. Removing the label margins shifted the winrate curve horizontally and failed the alignment check.
+
+Run both checks with `cargo test --test ui -- review_score_axis review_winrate_axis`. To render the synthetic variation on a Mac with a working wgpu adapter, run `KATASTRO_CHART_PREVIEW=/tmp/review-chart-axes.png cargo test --test ui variation_charts_dim`.

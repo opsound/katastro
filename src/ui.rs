@@ -9,6 +9,7 @@ mod sidebar;
 mod tree;
 use board::board_view;
 pub use charts::chart_points;
+pub(crate) use charts::score_axis;
 use sidebar::{analysis_details, navigation_legend, review_controls};
 use tree::tree;
 #[derive(Clone, Debug)]

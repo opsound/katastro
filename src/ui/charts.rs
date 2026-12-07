@@ -1,8 +1,9 @@
 use super::{ACCENT, Action, VARIATION_COLOR, command};
 use crate::worker::{Command, Snapshot};
 use eframe::egui::{self, Color32, WidgetInfo, WidgetType};
-use egui_plot::{Line, Plot, PlotUi, Points};
+use egui_plot::{AxisHints, Line, Plot, PlotUi, Points, uniform_grid_spacer};
 
+/// Played positions in score points or winrate advantage (Black minus White, in percentage points).
 pub fn chart_points(snapshot: &Snapshot, score: bool) -> Vec<Option<[f64; 2]>> {
     let Some(doc) = &snapshot.document else {
         return Vec::new();
@@ -19,9 +20,41 @@ fn assessment(snapshot: &Snapshot, node: usize, score: bool) -> Option<f64> {
         if score {
             value.score_lead
         } else {
-            value.winrate * 100.0
+            (value.winrate - 0.5) * 200.0
         }
     })
+}
+
+pub(crate) fn score_axis<'a>(ui: &egui::Ui, plot: Plot<'a>, axis: AxisHints<'a>) -> Plot<'a> {
+    let label_height = ui.text_style_height(&egui::TextStyle::Body);
+    let spacing = label_height + 2.0;
+    let axis = axis
+        .label_spacing(label_height..=spacing)
+        .formatter(|mark, _| {
+            if mark.value == 0.0 {
+                return "0".into();
+            }
+            let decimals = (-mark.step_size.log10().floor()).clamp(0.0, 15.0) as usize;
+            let value =
+                egui::emath::format_with_decimals_in_range(mark.value, decimals..=decimals + 1);
+            if mark.value > 0.0 {
+                format!("+{value}")
+            } else {
+                value
+            }
+        });
+    plot.custom_y_axes(vec![axis])
+        .y_grid_spacer(uniform_grid_spacer(move |grid| {
+            // egui_plot's base step spans 8 screen points at the default grid spacing.
+            let minimum = grid.base_step_size * f64::from(spacing / 8.0);
+            let decade = 10.0_f64.powf(minimum.log10().floor());
+            let multiple = [1.0, 2.0, 2.5, 5.0]
+                .into_iter()
+                .find(|multiple| multiple * decade >= minimum)
+                .unwrap_or(10.0);
+            let step = multiple * decade;
+            [step, 2.0 * step, 10.0 * step]
+        }))
 }
 
 fn paint_chart_series(
@@ -60,20 +93,41 @@ pub(super) fn chart(ui: &mut egui::Ui, snapshot: &Snapshot, score: bool, out: &m
     } else {
         Color32::from_rgb(126, 167, 244)
     };
-    let mut plot = Plot::new(if score { "score" } else { "winrate" })
+    let plot = Plot::new(if score { "score" } else { "winrate" })
         .height(110.0)
         .include_x(0.0)
         .include_x(doc.mainline.len().max(path.len()).saturating_sub(1).max(1) as f64)
-        .include_y(if score { 0.0 } else { 50.0 })
         .allow_zoom(false)
         .allow_drag(false)
         .allow_scroll(false)
         .allow_boxed_zoom(false);
-    if !score {
-        plot = plot.include_y(0.0).include_y(100.0);
+    // Use the widest winrate label and the plot axis's four-point margins on both charts.
+    let text_color = ui.visuals().text_color();
+    let label = ui.painter().layout_no_wrap(
+        "White 100%".into(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        text_color,
+    );
+    let axis = AxisHints::new_y()
+        .min_thickness(label.size().x.ceil() + 8.0)
+        .tick_label_color(text_color);
+    let plot = if score {
+        score_axis(ui, plot.include_y(-5.0).include_y(5.0), axis)
     } else {
-        plot = plot.include_y(-5.0).include_y(5.0);
-    }
+        plot.include_y(-100.0)
+            .include_y(100.0)
+            .allow_axis_zoom_drag([true, false])
+            .y_grid_spacer(uniform_grid_spacer(|_| [25.0, 50.0, 100.0]))
+            .custom_y_axes(vec![axis.label_spacing(12.0..=18.0).formatter(
+                |mark, _| {
+                    if mark.value == 0.0 {
+                        return "0".into();
+                    }
+                    let side = if mark.value > 0.0 { "Black" } else { "White" };
+                    format!("{side} {:.0}%", mark.value.abs())
+                },
+            )])
+    };
     let response = plot.show(ui, |plot_ui| {
         if let Some(branch) = &branch {
             let fork = branch
