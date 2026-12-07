@@ -1079,18 +1079,15 @@ fn review_winrate_axis_centers_even_games_and_labels_each_players_advantage() {
     let lines = chart_lines(&h, false, game_chart_color(false));
     assert_eq!(lines[0].len(), 5);
     assert!(lines[0].windows(2).all(|pair| pair[0].y < pair[1].y));
-    for (point, expected) in
-        lines[0]
-            .iter()
-            .zip(["Black 100%", "Black 50%", "0", "White 50%", "White 100%"])
-    {
-        let (_, rect) = labels
-            .iter()
-            .find(|(text, _)| *text == expected)
-            .unwrap_or_else(|| panic!("missing {expected} on the winrate axis: {labels:?}"));
+    assert_eq!(
+        labels.iter().map(|(text, _)| *text).collect::<Vec<_>>(),
+        ["100", "50", "0", "50", "100"],
+        "the heading supplies the player and unit for the numeric winrate scale"
+    );
+    for (point, (text, rect)) in lines[0].iter().zip(&labels) {
         assert!(
             (point.y - rect.center().y).abs() < 1.5,
-            "wrong winrate at {expected}"
+            "wrong winrate at {text}"
         );
     }
     let plot = h.get_by_label("Winrate chart").rect();
@@ -1116,6 +1113,65 @@ fn review_winrate_axis_centers_even_games_and_labels_each_players_advantage() {
             .iter()
             .any(|(text, rect)| *text == "0" && (rect.center().y - plot.center().y).abs() < 1.5),
         "dragging the winrate axis moved even odds away from the midline"
+    );
+}
+
+#[test]
+fn review_charts_use_a_compact_numeric_scale_and_one_row_for_the_stone_key() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut h = variation_state(temp.path()).harness(vec2(1200.0, 1000.0));
+    let tree = h.get_by_label("Timeline viewport").rect();
+    let divider = eframe::egui::pos2(tree.left() - 14.0, tree.center().y);
+    let narrow = divider + vec2(100.0, 0.0);
+    h.hover_at(divider);
+    h.run_steps(2);
+    h.drag_at(divider);
+    h.step();
+    h.hover_at(narrow);
+    h.step();
+    h.drop_at(narrow);
+    h.run();
+    assert!(h.get_by_label("Timeline viewport").rect().width() <= 302.0);
+
+    let left = h.get_by_label("SCORE LEAD · POINTS").rect().left();
+    for name in ["Score lead chart", "Winrate chart"] {
+        let plot = h.get_by_label(name).rect();
+        let gutter = plot.left() - left;
+        assert!(
+            gutter <= 34.0,
+            "{name} loses {gutter} points of width to axis labels"
+        );
+    }
+    let plot = h.get_by_label("Winrate chart").rect();
+    let heading = h.get_by_label("WINRATE ADVANTAGE (%)").rect();
+    let mut previous = heading;
+    for (name, white) in [("Black up", false), ("White down", true)] {
+        let text = h.get_by_label(name).rect();
+        assert!(heading.y_range().contains(text.center().y) && text.right() <= plot.right());
+        let icon =
+            eframe::egui::Rect::from_x_y_ranges(previous.right()..=text.left(), text.y_range());
+        assert!(
+            has_circle(&h, icon, |c| c.radius >= 3.0
+                && c.fill.a() == 255
+                && (c.fill.r() > 200) == white),
+            "missing {name} stone on the chart heading"
+        );
+        previous = text;
+    }
+
+    // A wider score label may take more room, but the same move should still line up.
+    h.state_mut()
+        .snapshot
+        .values
+        .get_mut(&0)
+        .unwrap()
+        .score_lead = -280.0;
+    h.run_steps(3);
+    let score = h.get_by_label("Score lead chart").rect();
+    let winrate = h.get_by_label("Winrate chart").rect();
+    assert!(
+        (score.left() - winrate.left()).abs() < 1.0,
+        "wide score labels misaligned the move axes: {score:?}, {winrate:?}"
     );
 }
 
@@ -1574,7 +1630,7 @@ fn analysis_column_stays_fixed_when_playing_and_refining_a_variation() {
     );
     let mut h = state.harness(vec2(1200.0, 1000.0));
     let score = h.get_by_label("SCORE LEAD · POINTS").rect();
-    let winrate = h.get_by_label("WINRATE ADVANTAGE").rect();
+    let winrate = h.get_by_label("WINRATE ADVANTAGE (%)").rect();
     h.get_by_label("Play D6").click();
     h.run();
     let selected = h.state().snapshot.document.as_ref().unwrap().selected;
@@ -1583,7 +1639,7 @@ fn analysis_column_stays_fixed_when_playing_and_refining_a_variation() {
         score,
         "awaiting analysis moved the score chart"
     );
-    assert_eq!(h.get_by_label("WINRATE ADVANTAGE").rect(), winrate);
+    assert_eq!(h.get_by_label("WINRATE ADVANTAGE (%)").rect(), winrate);
     for visits in [1, 64, 256] {
         h.state_mut().snapshot.values.insert(
             selected,
@@ -1598,7 +1654,7 @@ fn analysis_column_stays_fixed_when_playing_and_refining_a_variation() {
         );
         h.run();
         assert_eq!(h.get_by_label("SCORE LEAD · POINTS").rect(), score);
-        assert_eq!(h.get_by_label("WINRATE ADVANTAGE").rect(), winrate);
+        assert_eq!(h.get_by_label("WINRATE ADVANTAGE (%)").rect(), winrate);
     }
 }
 

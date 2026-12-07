@@ -222,11 +222,33 @@ pub(super) fn analysis_details(
     );
     ui.add_space(6.0);
     ui.label(caption("SCORE LEAD · POINTS").strong());
-    chart(ui, snapshot, true, out);
+    let endpoint = ui.painter().layout_no_wrap(
+        "100".into(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    // Start with the numeric endpoint and two four-point margins. The score plot
+    // supplies its actual axis width to the winrate plot for longer score labels.
+    let mut axis_width = endpoint.size().x.ceil() + 8.0;
+    chart(ui, snapshot, true, &mut axis_width, out);
     ui.add_space(8.0);
-    ui.label(caption("WINRATE ADVANTAGE").strong())
-        .on_hover_text("Black’s win probability minus White’s. Zero is an even game.");
-    chart(ui, snapshot, false, out);
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 14.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.label(caption("WINRATE ADVANTAGE (%)").strong())
+                .on_hover_text(
+                    "The difference between the players’ win probabilities. Zero is an even game.",
+                );
+            for (color, label) in [(Color::Black, "Black up"), (Color::White, "White down")] {
+                ui.add_space(3.0);
+                player_stone(ui, color, 4.5);
+                ui.label(caption(label));
+            }
+        },
+    );
+    chart(ui, snapshot, false, &mut axis_width, out);
     ui.label(caption(
         "Click a curve to navigate · gold shows your variation.",
     ));
@@ -276,24 +298,24 @@ pub(super) fn analysis_details(
     navigation_legend(ui);
 }
 
+fn player_stone(ui: &mut egui::Ui, color: Color, radius: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(2.0 * radius + 4.0), Sense::hover());
+    let fill = match color {
+        Color::Black => Color32::from_rgb(25, 27, 30),
+        Color::White => Color32::from_rgb(248, 247, 242),
+    };
+    ui.painter().circle(
+        rect.center(),
+        radius,
+        fill,
+        Stroke::new(1.0, Color32::from_rgb(128, 133, 139)),
+    );
+}
+
 fn player(ui: &mut egui::Ui, color: Color, name: &str) {
     let response = ui
         .horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-            ui.painter().circle_filled(
-                rect.center(),
-                7.0,
-                if color == Color::Black {
-                    Color32::from_rgb(25, 27, 30)
-                } else {
-                    Color32::from_rgb(248, 247, 242)
-                },
-            );
-            ui.painter().circle_stroke(
-                rect.center(),
-                7.0,
-                Stroke::new(1.0, Color32::from_rgb(128, 133, 139)),
-            );
+            player_stone(ui, color, 7.0);
             ui.add(egui::Label::new(RichText::new(name).strong()).truncate())
                 .on_hover_text(name);
         })

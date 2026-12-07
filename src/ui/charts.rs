@@ -75,7 +75,13 @@ fn paint_chart_series(
     );
 }
 
-pub(super) fn chart(ui: &mut egui::Ui, snapshot: &Snapshot, score: bool, out: &mut Vec<Action>) {
+pub(super) fn chart(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    score: bool,
+    axis_width: &mut f32,
+    out: &mut Vec<Action>,
+) {
     let Some(doc) = &snapshot.document else {
         return;
     };
@@ -101,16 +107,10 @@ pub(super) fn chart(ui: &mut egui::Ui, snapshot: &Snapshot, score: bool, out: &m
         .allow_drag(false)
         .allow_scroll(false)
         .allow_boxed_zoom(false);
-    // Use the widest winrate label and the plot axis's four-point margins on both charts.
-    let text_color = ui.visuals().text_color();
-    let label = ui.painter().layout_no_wrap(
-        "White 100%".into(),
-        egui::TextStyle::Body.resolve(ui.style()),
-        text_color,
-    );
+    let left = ui.available_rect_before_wrap().left();
     let axis = AxisHints::new_y()
-        .min_thickness(label.size().x.ceil() + 8.0)
-        .tick_label_color(text_color);
+        .min_thickness(*axis_width)
+        .tick_label_color(ui.visuals().text_color());
     let plot = if score {
         score_axis(ui, plot.include_y(-5.0).include_y(5.0), axis)
     } else {
@@ -118,15 +118,10 @@ pub(super) fn chart(ui: &mut egui::Ui, snapshot: &Snapshot, score: bool, out: &m
             .include_y(100.0)
             .allow_axis_zoom_drag([true, false])
             .y_grid_spacer(uniform_grid_spacer(|_| [25.0, 50.0, 100.0]))
-            .custom_y_axes(vec![axis.label_spacing(12.0..=18.0).formatter(
-                |mark, _| {
-                    if mark.value == 0.0 {
-                        return "0".into();
-                    }
-                    let side = if mark.value > 0.0 { "Black" } else { "White" };
-                    format!("{side} {:.0}%", mark.value.abs())
-                },
-            )])
+            .custom_y_axes(vec![
+                axis.label_spacing(12.0..=18.0)
+                    .formatter(|mark, _| format!("{:.0}", mark.value.abs())),
+            ])
     };
     let response = plot.show(ui, |plot_ui| {
         if let Some(branch) = &branch {
@@ -167,6 +162,7 @@ pub(super) fn chart(ui: &mut egui::Ui, snapshot: &Snapshot, score: bool, out: &m
         }
         plot_ui.pointer_coordinate()
     });
+    *axis_width = response.response.rect.left() - left;
     response.response.widget_info(|| {
         WidgetInfo::labeled(
             WidgetType::Other,
