@@ -21,6 +21,13 @@ pub(super) struct Remote {
     pub interval: Duration,
     last_request: Option<Instant>,
 }
+
+enum ListResponse {
+    Games(Page),
+    SignIn,
+    Unrecognized { sgf_links: usize },
+}
+
 fn select(s: &str) -> Selector {
     Selector::parse(s).expect("static HTML selector")
 }
@@ -107,6 +114,38 @@ impl Remote {
         page: usize,
         cancel: &Cancellation,
     ) -> Result<Page> {
+        let used_session_key = self.session.is_some();
+        let mut response = self.request_page(username, password, page, cancel)?;
+        if matches!(response, ListResponse::Unrecognized { .. })
+            || (used_session_key && matches!(response, ListResponse::SignIn))
+        {
+            self.client = Http::new(Server::Pandanet)?;
+            self.session = None;
+            response = self.request_page(username, password, page, cancel)?;
+        }
+        match response {
+            ListResponse::Games(list) => Ok(list),
+            ListResponse::SignIn => Err(
+                "Pandanet sign-in required. Check your login or complete your Net Social Plaza profile."
+                    .into(),
+            ),
+            ListResponse::Unrecognized { sgf_links } => {
+                let noun = if sgf_links == 1 { "link" } else { "links" };
+                Err(format!(
+                    "Could not read Pandanet archive page {page} after a fresh sign-in ({sgf_links} SGF {noun} found). \
+                     Check your game records (Kifu) in Net Social Plaza, then choose “Sync Pandanet now”."
+                )
+                .into())
+            }
+        }
+    }
+    fn request_page(
+        &mut self,
+        username: &str,
+        password: &str,
+        page: usize,
+        cancel: &Cancellation,
+    ) -> Result<ListResponse> {
         let number = page.to_string();
         let mut form = vec![
             ("pg", "SearchResult"),
@@ -130,7 +169,7 @@ impl Remote {
                     .attr("type")
                     .is_some_and(|t| t.eq_ignore_ascii_case("password"))
             }) {
-                return Err("Pandanet sign-in required. Check your login or complete your Net Social Plaza profile.".into());
+                return Ok(ListResponse::SignIn);
             }
             let refresh = doc
                 .select(&select("meta[http-equiv]"))
@@ -150,15 +189,17 @@ impl Remote {
                 continue;
             }
             let parsed = parse_page(&doc, &url, username, page)?;
-            if let Some(key) = doc
-                .select(&select("input[name=key]"))
-                .next()
-                .and_then(|e| e.value().attr("value"))
-            {
-                self.session = Some(Zeroizing::new(key.into()));
-            }
-            for entry in &parsed.entries {
-                self.allowed(&entry.url)?;
+            if let ListResponse::Games(list) = &parsed {
+                for entry in &list.entries {
+                    self.allowed(&entry.url)?;
+                }
+                if let Some(key) = doc
+                    .select(&select("input[name=key]"))
+                    .next()
+                    .and_then(|e| e.value().attr("value"))
+                {
+                    self.session = Some(Zeroizing::new(key.into()));
+                }
             }
             return Ok(parsed);
         }
@@ -181,9 +222,24 @@ fn decode<'a>(bytes: &'a [u8], content_type: &str) -> std::borrow::Cow<'a, str> 
         Err(_) => encoding_rs::SHIFT_JIS.decode(bytes).0,
     }
 }
-fn parse_page(doc: &Html, base: &Url, username: &str, requested: usize) -> Result<Page> {
+
+fn shows_maintenance_notice(doc: &Html) -> bool {
+    doc.select(&select(":not(script):not(style)"))
+        .flat_map(|element| element.children())
+        .filter_map(|child| child.value().as_text())
+        .any(|text| {
+            let notice = text.trim().to_ascii_lowercase();
+            notice == "maintenance"
+                || notice.contains("under maintenance")
+                || notice.contains("temporarily unavailable")
+                || notice.contains("メンテナンス中")
+        })
+}
+
+fn parse_page(doc: &Html, base: &Url, username: &str, requested: usize) -> Result<ListResponse> {
     let mut entries = Vec::new();
-    let mut recognized = false;
+    let mut has_archive_header = false;
+    let links = select("a[href]");
     for row in doc.select(&select("tr")) {
         let cells: Vec<_> = row
             .children()
@@ -195,12 +251,15 @@ fn parse_page(doc: &Html, base: &Url, username: &str, requested: usize) -> Resul
         }
         let values: Vec<_> = cells.iter().copied().map(text).collect();
         if values[1].contains("Date") && values[2].contains("White") && values[3].contains("Black")
+            || values[1].contains("対局日")
+                && values[2].contains("白番")
+                && values[3].contains("黒番")
         {
-            recognized = true;
+            has_archive_header = true;
             continue;
         }
         let sgf = cells[8]
-            .select(&select("a[href]"))
+            .select(&links)
             .find(|a| text(*a).eq_ignore_ascii_case("SGF"));
         let Some(sgf) = sgf else {
             continue;
@@ -239,8 +298,20 @@ fn parse_page(doc: &Html, base: &Url, username: &str, requested: usize) -> Resul
             url,
         });
     }
-    if !recognized {
-        return Err("Could not read Pandanet's game list; the website may have changed or require profile setup".into());
+    if entries.is_empty() {
+        let sgf_links = doc
+            .select(&links)
+            .filter(|a| text(*a).eq_ignore_ascii_case("SGF"))
+            .count();
+        if !has_archive_header || sgf_links > 0 {
+            if shows_maintenance_notice(doc) {
+                return Err(
+                    "Pandanet’s game archive is temporarily unavailable. Try syncing again later."
+                        .into(),
+                );
+            }
+            return Ok(ListResponse::Unrecognized { sgf_links });
+        }
     }
     let mut total = 1;
     let mut current = None;
@@ -258,5 +329,5 @@ fn parse_page(doc: &Html, base: &Url, username: &str, requested: usize) -> Resul
     if entries.is_empty() && total > 1 {
         return Err("Pandanet returned an empty archive page unexpectedly".into());
     }
-    Ok(Page { entries, total })
+    Ok(ListResponse::Games(Page { entries, total }))
 }

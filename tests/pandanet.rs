@@ -288,13 +288,199 @@ fn transient_failure_retries_on_schedule_without_refetching_finished_games() {
     assert_eq!(fixture.downloads(), 3);
 }
 
+#[test]
+fn valid_pandanet_game_rows_sync_without_english_headings() {
+    let fixture = Fixture::new(|r| {
+        if r.url.contains("mode=sgf") {
+            (200, sgf(1))
+        } else {
+            (
+                200,
+                page(1, 1, &[1])
+                    .replace("[ Date ]", "[ 開始時刻 ]")
+                    .replace("[ White ]", "[ 白の対局者 ]")
+                    .replace("[ Black ]", "[ 黒の対局者 ]"),
+            )
+        }
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let mut service = fixture.service(tmp.path(), Arc::new(Vault::default()));
+    service
+        .execute(connect(), 100, &Cancellation::default(), &mut |_| {})
+        .unwrap();
+    let games = service.snapshot().games;
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0].white, "example 6k+");
+    assert_eq!(std::fs::read(&games[0].path).unwrap(), sgf(1).as_bytes());
+    assert_eq!(
+        fixture.requests.lock().unwrap().len(),
+        2,
+        "a valid page needs just one listing and one download"
+    );
+}
+
+#[test]
+fn unrecognized_pandanet_page_recovers_once_with_fresh_cookies() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let first = AtomicBool::new(true);
+    let fixture = Fixture::with_headers(move |r| {
+        if r.url.contains("mode=sgf") {
+            return (200, sgf(1), vec![]);
+        }
+        if first.swap(false, Ordering::SeqCst) || r.cookie.contains("archive=stale") {
+            return (
+                200,
+                r#"<script>const error = "temporarily unavailable";</script><p>Net Social Plaza</p>"#.into(),
+                vec![tiny_http::Header::from_bytes("Set-Cookie", "archive=stale; Path=/").unwrap()],
+            );
+        }
+        (200, page(1, 1, &[1]), vec![])
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let mut service = fixture.service(tmp.path(), Arc::new(Vault::default()));
+    service
+        .execute(connect(), 100, &Cancellation::default(), &mut |_| {})
+        .unwrap();
+    assert_eq!(service.snapshot().games.len(), 1);
+    assert_eq!(fixture.downloads(), 1);
+    assert_eq!(
+        fixture
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.body.contains("userid=example"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn interrupted_pandanet_session_resumes_the_requested_page() {
+    for interruption in [
+        "<p>Net Social Plaza</p>",
+        "<form><input type=password></form>",
+    ] {
+        let fixture = Fixture::new(move |r| {
+            if r.url.contains("mode=sgf") {
+                return (200, sgf(if r.url.contains("game2") { 2 } else { 1 }));
+            }
+            if r.body.contains("PageNo=2") {
+                if r.body.contains("key=private-session") {
+                    return (200, interruption.into());
+                }
+                if r.body.contains("userid=example") && r.body.contains("password=test-secret") {
+                    return (200, page(2, 2, &[1]));
+                }
+            }
+            (200, page(1, 2, &[2]))
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let mut service = fixture.service(tmp.path(), Arc::new(Vault::default()));
+        service
+            .execute(connect(), 100, &Cancellation::default(), &mut |_| {})
+            .unwrap();
+        assert_eq!(service.snapshot().games.len(), 2);
+        assert_eq!(fixture.downloads(), 2);
+        let requests = fixture.requests.lock().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.body.contains("PageNo=1"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.body.contains("PageNo=2"))
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn persistently_unrecognized_pandanet_page_gives_safe_diagnostics_and_retries_on_schedule() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let broken = Arc::new(AtomicBool::new(true));
+    let flag = broken.clone();
+    let fixture = Fixture::new(move |r| {
+        if r.url.contains("mode=sgf") {
+            return (200, sgf(1));
+        }
+        if flag.load(Ordering::SeqCst) {
+            return (200, r#"<p>private account notice</p><a href="?MHkey=private-session&amp;mode=sgf">SGF</a>"#.into());
+        }
+        (200, page(1, 1, &[1]))
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Vault::default());
+    let mut service = fixture.service(tmp.path(), vault.clone());
+    let message = service
+        .execute(connect(), 100, &Cancellation::default(), &mut |_| {})
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        fixture.requests.lock().unwrap().len(),
+        2,
+        "stop after one fresh sign-in"
+    );
+    assert!(
+        message.contains("page 1")
+            && message.contains("1 SGF link")
+            && message.contains("Net Social Plaza"),
+        "{message}"
+    );
+    assert!(!message.contains("private") && !message.contains("test-secret"));
+    assert!(service.snapshot().last_sync.is_none());
+    assert!(vault.0.lock().unwrap().is_empty());
+    broken.store(false, Ordering::SeqCst);
+    service
+        .execute(Command::Tick, 1000, &Cancellation::default(), &mut |_| {})
+        .unwrap();
+    assert_eq!(service.snapshot().games.len(), 1);
+    assert_eq!(service.snapshot().last_sync, Some(1000));
+}
+
+#[test]
+fn pandanet_empty_list_is_accepted_only_when_no_record_links_are_left_unread() {
+    for (localized, misplaced_record) in [(false, false), (true, false), (false, true)] {
+        let fixture = Fixture::new(move |_| {
+            let mut html = page(1, 1, &[]);
+            if localized {
+                html = html
+                    .replace("[ Date ]", "対局日")
+                    .replace("[ White ]", "白番")
+                    .replace("[ Black ]", "黒番");
+            }
+            if misplaced_record {
+                html.push_str(r#"<a href="?MHkey=private-session&amp;pg=DownLoadUGI&amp;v1=moved&amp;v2=record&amp;mode=sgf">SGF</a>"#);
+            }
+            (200, html)
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let mut service = fixture.service(tmp.path(), Arc::new(Vault::default()));
+        let result = service.execute(connect(), 100, &Cancellation::default(), &mut |_| {});
+        if misplaced_record {
+            assert!(result.unwrap_err().to_string().contains("1 SGF link"));
+            assert!(service.snapshot().last_sync.is_none());
+        } else {
+            result.unwrap();
+            assert_eq!(service.snapshot().last_sync, Some(100));
+            assert!(service.snapshot().games.is_empty());
+        }
+    }
+}
+
 // Benefit: login/setup/error pages and corrupt downloads never masquerade as
 // successful synchronization, erase the library, or save an invalid password.
 #[test]
 fn login_and_malformed_responses_are_errors_not_empty_archives() {
-    for body in [
-        "<form><input type=password></form>",
-        "<html>Maintenance</html>",
+    for (body, diagnostic) in [
+        ("<form><input type=password></form>", "sign-in required"),
+        ("<html>Maintenance</html>", "temporarily unavailable"),
+        ("<title>メンテナンス中</title>", "temporarily unavailable"),
     ] {
         let fixture = Fixture::new(move |_| (200, body.into()));
         let tmp = tempfile::tempdir().unwrap();
@@ -307,6 +493,12 @@ fn login_and_malformed_responses_are_errors_not_empty_archives() {
         );
         assert!(s.snapshot().last_sync.is_none());
         assert!(vault.0.lock().unwrap().is_empty());
+        assert!(s.snapshot().error.unwrap().contains(diagnostic));
+        assert_eq!(
+            fixture.requests.lock().unwrap().len(),
+            1,
+            "respect explicit login and maintenance responses"
+        );
     }
     let fixture = Fixture::new(|r| {
         if r.url.contains("mode=sgf") {
@@ -405,6 +597,7 @@ fn meta_refresh_loads_the_archive_and_foreign_account_or_foreign_host_is_rejecte
                 .is_err()
         );
         assert!(s.snapshot().games.is_empty());
+        assert_eq!(fixture.requests.lock().unwrap().len(), 1);
         assert!(
             !s.snapshot()
                 .error

@@ -998,3 +998,13 @@ The winrate chart shows the difference between the players’ win probabilities.
 At the minimum sidebar width, moving the player names off the axis reduced the label space from 79 to 30 screen points per chart in the synthetic variation. The color key fits on the heading row. Both plots share the measured score-axis width when longer score labels appear. Restoring the wide gutter or the repeated player names, swapping the stone colors, and ignoring the width of three-digit scores each failed a UI check.
 
 Run the scale and layout checks with `cargo test --test ui -- review_score_axis review_winrate_axis review_charts_use_a_compact`. To render the synthetic variation on a Mac with a working wgpu adapter, run `KATASTRO_CHART_PREVIEW=/tmp/review-chart-axes.png cargo test --test ui variation_charts_dim`.
+
+## Pandanet game-list recovery
+
+On December 9, 2026, an authenticated check with the original importer read the first two archive pages and then read page one again in a new sync. The reported failure had already cleared. The original response was unavailable, so its cause remains unknown.
+
+The service tests reproduce the old error with valid SGF rows under translated headings and with an interrupted session on page two. They exercise the same sync command as the desktop, read the downloaded original, and verify that recovery fetches only the affected page. One fixture keeps returning a landing page while the client sends a stale cookie. Another accepts a fresh login when the archive key expires on page two. A genuine empty list completes sync. An unreadable page containing a record link leaves sync pending.
+
+Six integration tests failed before the fix. The fixtures also cover an explicit sign-in page, English and Japanese maintenance notices, and a maintenance message present only in a script. A persistent failure reports the page number and SGF-link count. The next scheduled check recovers when the fixture resumes serving records. Run these checks with `cargo test --test pandanet --test pandanet_background --test archive_transport --test pandanet_ui`.
+
+Nine temporary changes each failed an integration test. The tests caught requiring a known header on a populated page, rejecting a recognized Japanese empty list, accepting an empty list with an unread record, reusing stale cookies, skipping recovery after an expired key, skipping the retry on an unknown page, hiding the SGF-link count, missing a maintenance notice, and treating script text as a notice. All 20 Pandanet service tests passed again after restoration.

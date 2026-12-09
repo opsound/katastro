@@ -33,6 +33,7 @@ impl Credentials for Vault {
 pub struct Request {
     pub url: String,
     pub body: String,
+    pub cookie: String,
 }
 pub struct Fixture {
     pub endpoint: String,
@@ -42,6 +43,14 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(handler: impl Fn(Request) -> (u16, String) + Send + 'static) -> Self {
+        Self::with_headers(move |request| {
+            let (status, body) = handler(request);
+            (status, body, Vec::new())
+        })
+    }
+    pub fn with_headers(
+        handler: impl Fn(Request) -> (u16, String, Vec<Header>) + Send + 'static,
+    ) -> Self {
         let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
         let endpoint = format!("http://{}/cgi-bin/cgi.exe?MH", server.server_addr());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -54,16 +63,24 @@ impl Fixture {
                 let request = Request {
                     url: req.url().into(),
                     body,
+                    cookie: req
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("Cookie"))
+                        .map(|h| h.value.as_str().to_owned())
+                        .unwrap_or_default(),
                 };
                 recorded.lock().unwrap().push(request.clone());
-                let (code, body) = handler(request);
-                let _ = req.respond(
-                    Response::from_string(body)
-                        .with_status_code(code)
-                        .with_header(
-                            Header::from_bytes("Content-Type", "text/html; charset=UTF-8").unwrap(),
-                        ),
-                );
+                let (code, body, headers) = handler(request);
+                let mut response = Response::from_string(body)
+                    .with_status_code(code)
+                    .with_header(
+                        Header::from_bytes("Content-Type", "text/html; charset=UTF-8").unwrap(),
+                    );
+                for header in headers {
+                    response.add_header(header);
+                }
+                let _ = req.respond(response);
             }
         });
         Self {
