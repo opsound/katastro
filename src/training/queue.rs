@@ -53,6 +53,28 @@ impl Trainer {
     ) -> Result<()> {
         self.need_position(&doc.position(node)?, visits, reuse_deeper)
     }
+
+    pub(super) fn need_preview(&mut self, request: &Position) -> Result<()> {
+        let (screen_key, position) = self.position_keys(request, SCREEN_VISITS)?;
+        if self.review.library_score(&position)?.is_some()
+            || self
+                .queue
+                .iter()
+                .any(|job| matches!(&job.kind, Kind::LibraryPreview(key) if *key == position))
+        {
+            return Ok(());
+        }
+        // An older training cache can contain the 64-visit result under its budget key alone.
+        if let Some(existing) = self.review.analysis(&screen_key, SCREEN_VISITS)? {
+            return self.review.store_analysis(&position, &existing);
+        }
+        let query = self.position_query(request, LIBRARY_PREVIEW_VISITS)?;
+        self.queue.push_back(Job {
+            query,
+            kind: Kind::LibraryPreview(position),
+        });
+        Ok(())
+    }
     pub(super) fn need_position(
         &mut self,
         request: &Position,

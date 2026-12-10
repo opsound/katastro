@@ -1,5 +1,8 @@
 //! Library exercises. All evaluations use Black's perspective internally.
-use crate::{Analysis, Color, Document, EngineProfile, Point, Result, Review, digest};
+use crate::{
+    Analysis, Color, Document, EngineProfile, Point, Result, Review,
+    analysis::LIBRARY_PREVIEW_VISITS, digest,
+};
 use rand::{SeedableRng, rngs::StdRng};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -84,6 +87,7 @@ struct Problem {
     prefix: Document,
 }
 enum Kind {
+    LibraryPreview(String),
     Evaluation {
         key: String,
         position: String,
@@ -277,19 +281,24 @@ impl Trainer {
         }
         let job = self.pending.remove(id).unwrap();
         let had_report = self.state.report.is_some();
+        let evaluation = |visits| -> Result<Analysis> {
+            let a =
+                Analysis::from_reply(reply, job.query["boardXSize"].as_u64().unwrap() as usize)?;
+            if a.visits < visits {
+                return Err("KataGo returned an incomplete training evaluation".into());
+            }
+            Ok(a)
+        };
         match job.kind {
+            Kind::LibraryPreview(position) => self
+                .review
+                .store_library_preview(&position, &evaluation(LIBRARY_PREVIEW_VISITS)?)?,
             Kind::Evaluation {
                 key,
                 position,
                 visits,
             } => {
-                let a = Analysis::from_reply(
-                    reply,
-                    job.query["boardXSize"].as_u64().unwrap() as usize,
-                )?;
-                if a.visits < visits {
-                    return Err("KataGo returned an incomplete training evaluation".into());
-                }
+                let a = evaluation(visits)?;
                 self.review.store_analysis(&position, &a)?;
                 self.review.store_analysis(&key, &a)?;
                 self.memo.insert(key, a);

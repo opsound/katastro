@@ -42,12 +42,14 @@ pub(super) struct Stats {
     pub(super) times: PlayTimes,
     wins: Rate,
     losses: Rate,
+    provisional: usize,
     pending: usize,
     unavailable: usize,
 }
 
 impl Stats {
-    pub(super) fn count(&mut self, category: Category, won: Option<bool>) {
+    pub(super) fn count(&mut self, category: Category, won: Option<bool>, provisional: bool) {
+        self.provisional += usize::from(provisional);
         match category {
             Category::Pending => self.pending += 1,
             Category::Unavailable => self.unavailable += 1,
@@ -71,7 +73,11 @@ impl Stats {
             .losses
             .label(previous.map(|p| p.losses), "loss", "losses");
         let mut text = format!("Comebacks {wins} · Blunders {losses}");
-        for (count, name) in [(self.pending, "pending"), (self.unavailable, "unavailable")] {
+        for (count, name) in [
+            (self.provisional, "provisional"),
+            (self.pending, "pending"),
+            (self.unavailable, "unavailable"),
+        ] {
             if count > 0 {
                 text.push_str(&format!(" · {count} {name}"));
             }
@@ -152,6 +158,11 @@ fn overview_summary(ui: &mut egui::Ui, now: &Stats, prior: Option<&Stats>) {
         for (stats, prefix) in
             std::iter::once((now, "")).chain(prior.map(|p| (p, "Previous period · ")))
         {
+            if stats.provisional > 0 {
+                let unit = if stats.provisional == 1 { "classification" } else { "classifications" };
+                ui.weak(format!("{prefix}{} provisional {unit}", stats.provisional))
+                    .on_hover_text("Comeback and blunder rates include these games. Their classifications may change as analysis deepens.");
+            }
             for (n, reason) in [
                 (stats.times.unknown_outcome, "without a win/loss result"),
                 (stats.pending, "awaiting classification"),

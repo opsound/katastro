@@ -1,11 +1,15 @@
 //! Desktop coordination for independently synchronized game archives.
 use crate::{
-    archive::{self, Server, Snapshot},
+    archive::{self, Snapshot},
+    dialogs::FileDialogs,
     ui::Action,
     worker::Command,
 };
 use eframe::egui;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 mod categories;
 
 struct Archive {
@@ -20,6 +24,7 @@ pub(super) struct Library {
     scanner: categories::Scanner,
     scanning: bool,
     rescan: bool,
+    finder_error: Arc<OnceLock<String>>,
 }
 impl Library {
     pub fn new(
@@ -52,6 +57,7 @@ impl Library {
             scanner: categories::Scanner::new(databases, ctx.clone()),
             scanning: false,
             rescan: false,
+            finder_error: Arc::default(),
         }
     }
     pub fn states(&self) -> Vec<&Snapshot> {
@@ -113,11 +119,6 @@ impl Library {
                 .collect(&mut self.view.categories, state.source.as_deref());
         }
     }
-    pub fn show_settings(&mut self, server: Server) {
-        if let Some(archive) = self.archives.iter().find(|a| a.state.server == server) {
-            self.view.show(&archive.state);
-        }
-    }
     pub fn training_default(&self) -> Option<&Snapshot> {
         let selected = self.view.training_server();
         self.archives
@@ -142,7 +143,12 @@ impl Library {
                 .collect(),
         )
     }
-    pub fn render(&mut self, ctx: &egui::Context, worker: &crate::worker::Snapshot) -> Vec<Action> {
+    pub fn render(
+        &mut self,
+        ctx: &egui::Context,
+        worker: &crate::worker::Snapshot,
+        dialogs: &mut dyn FileDialogs,
+    ) -> Vec<Action> {
         let before = self.view.statistics;
         let mut out = Vec::new();
         let actions = self.view.render(
@@ -152,6 +158,7 @@ impl Library {
                 .iter()
                 .map(|a| (&a.state, a.folder.as_path()))
                 .collect::<Vec<_>>(),
+            self.finder_error.get().map(String::as_str),
             |ui| {
                 let label = if worker.library_paused {
                     "Resume background analysis"
@@ -189,8 +196,28 @@ impl Library {
         if actions.train {
             out.push(Action::Training);
         }
-        if let Some(path) = actions.review {
-            out.push(Action::Review(Command::OpenAndAnalyze(path)));
+        match actions.game {
+            Some(archive::view::RowAction::Review(path)) => {
+                out.push(Action::Review(Command::OpenAndAnalyze(path)))
+            }
+            Some(archive::view::RowAction::Reveal(path)) => {
+                self.finder_error = Arc::default();
+                let error = Arc::clone(&self.finder_error);
+                let ctx = ctx.clone();
+                dialogs.reveal_in_finder(
+                    path,
+                    Box::new(move |result| {
+                        if let Err(cause) = result {
+                            let _ = error.set(format!("Could not show game in Finder: {cause}"));
+                            ctx.request_repaint();
+                        }
+                    }),
+                );
+            }
+            None => {}
+        }
+        if !self.view.open {
+            self.finder_error = Arc::default();
         }
         out
     }

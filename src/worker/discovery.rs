@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     EngineProfile,
-    analysis::MIN_CACHE_VISITS,
+    analysis::{LIBRARY_PREVIEW_VISITS, MIN_CACHE_VISITS},
     training::{GRADE_VISITS, Phase, Trainer},
 };
 
@@ -41,7 +41,7 @@ impl Discovery {
         self.resume();
     }
     fn pending(&self) -> bool {
-        self.next < self.order.len() * 2
+        self.next < self.order.len() * 3
     }
     pub fn pause(&mut self) {
         self.trainer = None;
@@ -145,10 +145,10 @@ impl Discovery {
         let (library, game) = self.order[self.next % count];
         let (account, games) = &self.libraries[library];
         let trainer = self.trainer.as_mut().unwrap();
-        if self.next < count {
-            trainer.screen_game(&games[game])?;
-        } else {
-            trainer.prepare(vec![games[game].clone()], account.clone(), false)?;
+        match self.next / count {
+            0 => trainer.preview_game(&games[game])?,
+            1 => trainer.screen_game(&games[game])?,
+            _ => trainer.prepare(vec![games[game].clone()], account.clone(), false)?,
         }
         self.next += 1;
         Ok(started)
@@ -162,22 +162,15 @@ impl Discovery {
                 false,
                 format!("Library analysis and training discovery complete · {total} {unit}"),
             )
-        } else if self.next <= total {
-            (
-                true,
-                format!(
-                    "Analyzing library · {MIN_CACHE_VISITS} visits per position · game {} of {total}",
-                    self.next
-                ),
-            )
         } else {
-            (
-                true,
-                format!(
-                    "Preparing training · confirming opportunities · game {} of {total}",
-                    self.next - total
-                ),
-            )
+            let current = self.next - 1;
+            let stage = match current / total {
+                0 => format!("Previewing library · {LIBRARY_PREVIEW_VISITS} visits per position"),
+                1 => format!("Refining library · {MIN_CACHE_VISITS} visits per position"),
+                _ => "Preparing training · confirming opportunities".into(),
+            };
+            let game = 1 + current % total;
+            (true, format!("{stage} · game {game} of {total}"))
         }
     }
 

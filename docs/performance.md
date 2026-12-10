@@ -30,6 +30,19 @@ KATASTRO_TEST_MODEL=/absolute/path/to/model.bin.gz \
 cargo test --test fox live_fox_analysis_and_cache -- --ignored --nocapture
 ```
 
+## Time to first library statistics
+
+The following check times a complete 8-visit preview and the original 64-visit screening workload on the same 19×19 main line. Each pass uses a fresh real engine and empty temporary databases. Timing starts before engine launch and ends when the last position is saved. The check reopens the cache and verifies the score depth of every position. Use a played SGF with a supported main line and run the check while other engine work is idle.
+
+On an Apple M3, the same 197-position game took **23.21 seconds at 8 visits** and **143.47 seconds at 64 visits**. This was one run per budget with Metal KataGo 1.18.2, the b10c384 model, eight parallel positions, and one thread per position. These timings cover the background screening path and SQLite writes. A library with compatible scores can skip searches, and the Games window refreshes its statistics separately.
+
+```sh
+KATASTRO_TEST_ENGINE=/absolute/path/to/katago \
+KATASTRO_TEST_MODEL=/absolute/path/to/model.bin.gz \
+KATASTRO_TEST_SGF=/absolute/path/to/game.sgf \
+cargo test --release --test performance library_statistics_coverage_latency -- --ignored --nocapture
+```
+
 ## Resuming a fully cached review
 
 The release benchmark seeds a temporary cache with 64-visit evaluations and ownership for every node of one SGF. With the review capped at 64 visits, it measures the time from each Analyze command to the worker’s running snapshot after a pause. Each of seven resumes checks that the complete chart is available. The engine process and file-system cache are warm. No search or frame presentation is timed.

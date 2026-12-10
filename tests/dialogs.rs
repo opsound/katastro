@@ -87,15 +87,24 @@ fn open_dialog_delivers_delayed_selection_and_cancel_preserves_the_review() {
                 Box::new(dialogs.clone()),
             )
         });
-    // A genuine toolbar click starts a pending dialog; render callbacks must keep returning.
-    h.get_all_by_label("Open SGF").next().unwrap().click();
+    h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::S);
+    h.run();
+    assert!(
+        dialogs.requests.lock().unwrap().is_empty(),
+        "nothing to export before opening an SGF"
+    );
+    // A single central action opens the first game; file tools move to the sidebar during review.
+    let open = h.get_by_label("Open SGF");
+    assert!(open.rect().right() < h.get_by_label("Engine settings").rect().left());
+    assert!(h.query_by_label("Export SGF").is_none());
+    open.click();
     h.run();
     assert_eq!(
         dialogs.requests.lock().unwrap()[0].0,
         DialogRequest::OpenGame
     );
     assert!(h.state().state.document.is_none());
-    h.get_all_by_label("Open SGF").next().unwrap().click();
+    h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::O);
     h.run();
     assert_eq!(
         dialogs.requests.lock().unwrap().len(),
@@ -123,6 +132,12 @@ fn open_dialog_delivers_delayed_selection_and_cancel_preserves_the_review() {
     assert_eq!(h.state().state.document.as_ref().unwrap().selected, 2);
     assert_eq!(h.state().state.document.as_ref().unwrap().to_sgf(), before);
     assert!(h.state().state.error.is_none());
+    h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::O);
+    h.run();
+    assert_eq!(
+        dialogs.requests.lock().unwrap()[2].0,
+        DialogRequest::OpenGame
+    );
 }
 
 #[test]
@@ -173,6 +188,12 @@ fn export_dialog_waits_for_selection_and_exports_saved_variations() {
     assert_eq!(exported.nodes.len(), 4);
     assert_eq!(exported.mainline.len(), 3);
     assert_eq!(std::fs::read(source).unwrap(), bytes);
+    h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::S);
+    h.run();
+    assert!(matches!(
+        dialogs.requests.lock().unwrap()[1].0,
+        DialogRequest::ExportGame { .. }
+    ));
 }
 
 #[test]

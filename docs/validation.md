@@ -969,6 +969,28 @@ Worker and desktop tests hold requests open during pause, review, sync and train
 
 The separate real-KataGo library check uses a synthetic 9×9 SGF and temporary SQLite databases. Background screening completed with no review open. The saved profile, classification and all three played-line evaluations were available on reopen. Run the explicit engine checks with the model prerequisites in [the training instructions](training.md).
 
+## Review sidebar navigation
+
+The review layout test checks that Games, Train, and Play AI share one visible row above the file tools at 900 × 680, 1200 × 860, and 1600 × 900. It originally failed with Play AI in the footer. Desktop interaction tests click through Games to connect to a local Pandanet archive and use Play AI to start a game against a controlled engine. The chart and scrolling tests also caught an early layout that left too little height for the win-rate chart and move suggestions.
+
+## Early statistics across the whole library
+
+The controlled-worker test originally observed zero 8-visit requests. It now covers 31 uncached positions across three games on two servers before the first 64-visit request. Reopening after that preview resumes at 64. All three games receive that refinement before the first 512-visit confirmation. Replacing the refinement stage with a second preview caused the test to catch confirmation starting too early.
+
+The desktop test filters for an 8-visit blunder while the deeper search is held open. The loss leaves the filter when the 64-visit scores put it below the threshold. A separate comparison test caught a mutation that hid the previous period’s provisional count. Cache and classification tests also caught stale previews after eviction and a preview opening score incorrectly treated as confirmed. Real-engine timing and reproduction instructions are in [the performance notes](performance.md#time-to-first-library-statistics).
+
+## Navigation audit
+
+The desktop sign-in test opens Games → Sync settings → Pandanet sync, starts a download, closes the library from its title bar, makes a review variation, and opens the downloaded game. Restoring a second Pandanet button failed that test. Dialog tests caught both duplicate Open SGF buttons on launch and an export shortcut that opened a sheet before loading a game.
+
+The library tests exercise manual sync through the selected account’s settings and training through the selected server’s games. Returning the training shortcut to All servers or letting a game-list filter replace a draft login each failed an interaction test. Reserving an empty footer for a second close control pushed the last row away from the bottom of Overview and failed the layout check.
+
+## Show a downloaded game in Finder
+
+Desktop interaction tests right-click the date and result cells of a sorted, filtered game list and check that **Show in Finder** appears beside the click. Escape and an outside click dismiss the menu. Choosing the item sends the selected original’s exact path to Finder. A simulated Finder error appears in the library, and the next left-click still opens the correct review.
+
+Before implementation the row had no menu, and before desktop dispatch the Finder adapter received no file. Sending the wrong path, allowing a dismissal click to open a review, and dropping the native `open -R` flag each failed a test. A controlled subprocess checks paths containing spaces and shell characters. The missing-original test exercises the actual macOS command.
+
 ## Stone placement sound
 
 The desktop interaction test plays into an existing SGF continuation, creates a variation, mutes playback, and reopens the same review from a temporary SQLite database. A playback recorder counts one click per accepted stone. Illegal moves, passes, navigation, and exploring a suggested line stay quiet. Unmuting in training restores playback in review. The controlled KataGo game covers both player and opponent placements, and the trainer test covers both sides of an exercise that starts with stones on the board.

@@ -50,23 +50,62 @@ impl Fixture {
     }
     fn score(&mut self, node: usize, points: f64, visits: u64) {
         let key = self.review.analysis_key(node, &self.profile).unwrap();
-        self.review
-            .store_analysis(
-                &key,
-                &Analysis {
-                    visits,
-                    score_lead: points,
-                    winrate: 0.5,
-                    ownership: vec![],
-                    ownership_visits: 0,
-                    suggestions: vec![],
-                },
-            )
-            .unwrap();
+        let score = Analysis {
+            visits,
+            score_lead: points,
+            winrate: 0.5,
+            ownership: vec![],
+            ownership_visits: 0,
+            suggestions: vec![],
+        };
+        if visits < 64 {
+            self.review.store_library_preview(&key, &score).unwrap();
+        } else {
+            self.review.store_analysis(&key, &score).unwrap();
+        }
     }
     fn category(&self, account: &str) -> Category {
         classify(&self.review, &self.game, account, Some(&self.profile)).unwrap()
     }
+}
+
+#[test]
+fn quick_statistics_survive_reopen_and_refine_as_deeper_scores_arrive() {
+    let mut f = Fixture::new("PB[Black Player]PW[White Player]RE[W+R]");
+    let classification = |f: &Fixture, thresholds| {
+        let e = evidence(&f.review, &f.game, "Black Player", Some(&f.profile)).unwrap();
+        (e.category(thresholds), e.provisional(thresholds))
+    };
+    let threshold = Thresholds::default();
+    f.score(0, -5.0, 8);
+    f.score(1, 20.0, 8);
+    let cache = f.root.path().join("cache");
+    f.review = Review::new(&f.root.path().join("reviews"), &cache).unwrap();
+    f.review.import(&f.game.path).unwrap();
+    assert_eq!(classification(&f, threshold), (Category::Blunder, true));
+    assert!(f.review.cached_analysis(&f.profile).unwrap().is_empty());
+
+    f.score(1, 16.0, 64);
+    assert_eq!(classification(&f, threshold), (Category::Blunder, true));
+    f.score(0, 0.0, 64);
+    assert_eq!(classification(&f, threshold), (Category::Pending, false));
+    f.score(2, 25.0, 8);
+    f.score(3, 4.0, 8);
+    assert_eq!(classification(&f, threshold), (Category::Blunder, true));
+    let lower = Thresholds {
+        blunder: 15.0,
+        ..threshold
+    };
+    assert_eq!(classification(&f, lower), (Category::Blunder, false));
+    f.score(2, 7.0, 128);
+    f.score(2, 50.0, 8);
+    assert_eq!(classification(&f, threshold), (Category::Other, true));
+    f.score(3, 2.0, 64);
+    assert_eq!(classification(&f, threshold), (Category::Other, false));
+
+    f.review.clear_analysis().unwrap();
+    f.score(0, -5.0, 8);
+    assert_eq!(classification(&f, threshold), (Category::Pending, false));
 }
 
 // A twenty-point improvement from a handicap-adjusted starting score qualifies

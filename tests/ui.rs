@@ -382,6 +382,16 @@ fn height_filling_board_keeps_review_controls_in_the_sidebar_and_branches_usable
         let board = h.get_by_label("Go board").rect();
         let analysis_heading = h.get_by_label("Game analysis").rect();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), window);
+        let games = h.get_by_label("Games").rect();
+        for label in ["Training", "Play AI"] {
+            let destination = h.get_by_label(label).rect();
+            assert!(
+                destination.y_range().contains(games.center().y)
+                    && screen.contains_rect(destination),
+                "{label} should be visible in the Games navigation row: {games:?} {destination:?}"
+            );
+        }
+        assert!(games.bottom() <= h.get_by_label("Open SGF").rect().top());
         let controls = [
             "Black player: Alice",
             "White player: Bob",

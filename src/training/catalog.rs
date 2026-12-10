@@ -54,8 +54,17 @@ impl Entry {
 }
 
 impl Trainer {
+    /// Give Games a provisional score at every supported position on the recorded line.
+    pub fn preview_game(&mut self, source: &Path) -> Result<()> {
+        self.screen_game_at(source, LIBRARY_PREVIEW_VISITS)
+    }
+
     /// Screen the recorded line for shared library statistics and training discovery.
     pub fn screen_game(&mut self, source: &Path) -> Result<()> {
+        self.screen_game_at(source, SCREEN_VISITS)
+    }
+
+    fn screen_game_at(&mut self, source: &Path, visits: u64) -> Result<()> {
         self.cancel();
         let Some(doc) = std::fs::read(source)
             .ok()
@@ -64,14 +73,17 @@ impl Trainer {
             return Ok(());
         };
         self.state.phase = Phase::Screening;
-        self.state.status =
-            format!("Screening library games · {SCREEN_VISITS} visits per position");
+        self.state.status = format!("Screening library games · {visits} visits per position");
         for &node in &doc.mainline {
             // KataGo can still evaluate the prefix before mid-game setup edits.
             let Ok(position) = doc.position(node) else {
                 break;
             };
-            self.need_position(&position, SCREEN_VISITS, true)?;
+            if visits == LIBRARY_PREVIEW_VISITS {
+                self.need_preview(&position)?;
+            } else {
+                self.need_position(&position, visits, true)?;
+            }
         }
         self.advance()
     }

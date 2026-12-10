@@ -83,6 +83,15 @@ fn wait(h: &mut Harness<'_, DesktopApp>, done: impl Fn(&DesktopApp) -> bool) {
     });
 }
 
+fn open_pandanet_settings(h: &mut Harness<'_, DesktopApp>) {
+    h.get_by_label("Games").click();
+    wait_for_label(h, "Sync settings");
+    h.get_by_label("Sync settings").click();
+    wait_for_label(h, "Pandanet sync");
+    h.get_by_label("Pandanet sync").click();
+    h.run_steps(3);
+}
+
 // A game played today can already have tomorrow's date in Japan. It must
 // appear as soon as sync finishes with Last 30 days selected, and after relaunch.
 #[test]
@@ -107,7 +116,7 @@ fn last_30_days_shows_a_new_pandanet_game_across_midnight() {
     let temp = tempfile::tempdir().unwrap();
     let vault = Arc::new(support::Vault::default());
     let mut h = desktop(temp.path(), &fixture, vault.clone(), None, 900.);
-    h.get_by_label("Pandanet").click();
+    open_pandanet_settings(&mut h);
     wait_for_label(&mut h, "Date range");
     h.get_by_label("Date range").click();
     wait_for_label(&mut h, "Last 30 days");
@@ -176,6 +185,8 @@ fn repairing_an_existing_library_row_starts_its_missing_analysis() {
     wait(&mut h, |app| {
         app.state.status.contains("discovery complete")
     });
+    h.get_by_label("Sync settings").click();
+    wait_for_label(&mut h, "Sync Pandanet now");
     h.get_by_label("Sync Pandanet now").click();
     wait_for(
         &mut h,
@@ -226,8 +237,7 @@ fn a_live_sync_starts_early_and_keeps_shallow_queries_running_across_downloads()
         .client
         .send(ReviewCommand::Configure(config))
         .unwrap();
-    h.get_by_label("Pandanet").click();
-    wait_for_label(&mut h, "Pandanet username");
+    open_pandanet_settings(&mut h);
     for (label, value) in [
         ("Pandanet username", "example"),
         ("Pandanet password", "test-secret"),
@@ -373,8 +383,12 @@ fn desktop_signs_in_remembers_downloads_and_opens_a_game_without_disturbing_a_re
     std::fs::write(&source, b"(;SZ[9];B[cc];W[gg])").unwrap();
     let mut h = desktop(temp.path(), &fixture, vault.clone(), Some(source), 860.);
     wait(&mut h, |app| app.state.document.is_some());
-    h.get_by_label("Pandanet").click();
-    h.run_steps(3);
+    assert!(
+        h.query_by_label("Pandanet").is_none(),
+        "Pandanet has a second entry on the review screen"
+    );
+    open_pandanet_settings(&mut h);
+    select_all_time(&mut h);
     h.get_by_label("Pandanet username").focus();
     h.get_by_label("Pandanet username").type_text("example");
     h.get_by_label("Pandanet password").focus();
@@ -388,7 +402,7 @@ fn desktop_signs_in_remembers_downloads_and_opens_a_game_without_disturbing_a_re
         .recv_timeout(Duration::from_secs(3))
         .expect("desktop must start the download");
     // The server holds a real request pending while the user navigates the board.
-    h.get_by_label("Close library").click();
+    h.get_by_label("Close window").click();
     h.run_steps(3);
     h.get_by_label("Next move").click();
     wait(&mut h, |app| {
@@ -399,8 +413,7 @@ fn desktop_signs_in_remembers_downloads_and_opens_a_game_without_disturbing_a_re
         app.state.document.as_ref().unwrap().nodes.len() == 4
     });
     release.0.send(()).unwrap();
-    h.get_by_label("Pandanet").click();
-    select_all_time(&mut h);
+    h.get_by_label("Games").click();
     let players = "example 6k+ vs opponent 5k+";
     wait_for(&mut h, "synced game not shown", |h| {
         h.query_by_label_contains(players).is_some()
@@ -426,6 +439,21 @@ fn desktop_signs_in_remembers_downloads_and_opens_a_game_without_disturbing_a_re
 
 #[test]
 fn games_library_filters_synced_games_and_opens_the_selected_record_directly() {
+    use katastro::dialogs::{DialogFuture, DialogRequest, FileDialogs};
+    struct Finder(std::sync::mpsc::Sender<PathBuf>);
+    impl FileDialogs for Finder {
+        fn start(&mut self, _: &DialogRequest, _: &eframe::Frame) -> DialogFuture {
+            panic!("the row should use its archived file directly")
+        }
+        fn reveal_in_finder(
+            &mut self,
+            path: PathBuf,
+            done: Box<dyn FnOnce(std::io::Result<()>) + Send>,
+        ) {
+            self.0.send(path).unwrap();
+            done(Err(std::io::Error::other("Finder unavailable")));
+        }
+    }
     let fixture = support::Fixture::new(|r| {
         if r.url.contains("mode=sgf") {
             (
@@ -437,9 +465,20 @@ fn games_library_filters_synced_games_and_opens_the_selected_record_directly() {
         }
     });
     let temp = tempfile::tempdir().unwrap();
-    let vault = Arc::new(support::Vault::default());
-    let state = sync(temp.path(), &fixture, vault.clone());
-    let mut h = desktop(temp.path(), &fixture, vault, None, 860.);
+    let state = sync(temp.path(), &fixture, Arc::new(support::Vault::default()));
+    let (finder, revealed) = std::sync::mpsc::channel();
+    let mut h = Harness::builder()
+        .with_size(eframe::egui::vec2(1200., 860.))
+        .build_eframe(|cc| {
+            DesktopApp::with_dialogs(
+                &cc.egui_ctx,
+                temp.path().join("reviews.sqlite"),
+                temp.path().join("cache.sqlite"),
+                EngineConfig::default(),
+                None,
+                Box::new(Finder(finder)),
+            )
+        });
     h.get_by_label("Games").click();
     select_all_time(&mut h);
     let first = review_row(&state.games[1]);
@@ -461,6 +500,17 @@ fn games_library_filters_synced_games_and_opens_the_selected_record_directly() {
         h.query_by_label(&second).is_none(),
         "search must filter the game list"
     );
+    h.get_by_label(&first).click_secondary();
+    wait_for_label(&mut h, "Show in Finder");
+    assert!(revealed.try_recv().is_err());
+    h.get_by_label("Show in Finder").click();
+    h.run_steps(3);
+    assert_eq!(
+        revealed.try_recv().expect("Finder never received the game"),
+        state.games[1].path
+    );
+    wait_for_label(&mut h, "Could not show game in Finder: Finder unavailable");
+    assert!(h.state().state.document.is_none());
     h.get_by_label(&first).click();
     wait(&mut h, |app| app.state.document.is_some());
     assert_eq!(
@@ -623,6 +673,28 @@ fn library_table_sorts_every_column_and_opens_the_correct_game_after_filtering()
     h.run_steps(3);
     assert!(h.query_by_label(&labels[0]).is_none());
     assert!(h.query_by_label(&labels[2]).is_some());
+    // Both the keyboard-accessible date button and the rest of the filtered
+    // row offer the file action. Dismissing the menu keeps the game list open.
+    for cell in [labels[2].as_str(), "Resignation"] {
+        assert!(h.query_by_label("Show in Finder").is_none());
+        let target = h.get_by_label(cell);
+        let click = target.rect().center();
+        target.click_secondary();
+        h.run_steps(3);
+        let menu_item = h.get_by_label("Show in Finder").rect();
+        assert!(
+            menu_item.distance_to_pos(click) <= menu_item.height(),
+            "right-click at {click:?} should open the menu beside {cell}, got {menu_item:?}"
+        );
+        if cell == "Resignation" {
+            h.get_by_label(&labels[2]).click();
+        } else {
+            h.key_press(eframe::egui::Key::Escape);
+        }
+        h.run_steps(3);
+        assert!(h.query_by_label("Show in Finder").is_none());
+        assert!(h.state().state.document.is_none());
+    }
     h.get_by_label("Resignation").click();
     wait(&mut h, |app| app.state.document.is_some());
     assert_eq!(
@@ -720,7 +792,9 @@ fn library_opens_training_setup_with_the_synced_account_and_returns_to_review() 
     h.get_by_label("Games").click();
     select_all_time(&mut h);
     wait_for_label(&mut h, &review_row(&state.games[0]));
-    h.get_by_label("Train from these games").click();
+    h.get_by_label("Pandanet games").click();
+    wait_for_label(&mut h, "Train on Pandanet");
+    h.get_by_label("Train on Pandanet").click();
     h.run_steps(3);
     assert!(h.query_by_label("Start training").is_some());
     assert!(

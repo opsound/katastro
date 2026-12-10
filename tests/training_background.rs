@@ -326,12 +326,34 @@ fn idle_shallow_analysis_classifies_both_servers_before_training_confirmation() 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut config = config(root, &listener);
     config.analysis.parallel_positions = 1;
+    // Keep the cache identity stable across restarts even during another Cargo build.
+    let executable = root.join("engine");
+    std::fs::copy(&config.executable, &executable).unwrap();
+    config.executable = executable;
     let profile = Engine::profile(&config).unwrap();
-    let c = Client::spawn(root.join("reviews"), root.join("cache"), config.clone());
-    c.send(Command::PrepareTrainingLibraries(libraries.clone()))
+    let mut review = Review::new(&root.join("reviews"), &root.join("cache")).unwrap();
+    review.import(&indexed).unwrap();
+    review
+        .store_analysis(
+            &review.analysis_key(2, &profile).unwrap(),
+            &katastro::Analysis {
+                visits: 512,
+                score_lead: 0.0,
+                winrate: 0.5,
+                suggestions: vec![],
+                ownership: vec![],
+                ownership_visits: 0,
+            },
+        )
         .unwrap();
-    until(&c, |s| s.preparing_training);
-    let mut engine = connection(&listener);
+    let launch = || {
+        let c = Client::spawn(root.join("reviews"), root.join("cache"), config.clone());
+        c.send(Command::PrepareTrainingLibraries(libraries.clone()))
+            .unwrap();
+        until(&c, |s| s.preparing_training);
+        (c, connection(&listener))
+    };
+    let (mut c, mut engine) = launch();
     let answer = |q: &Value| {
         let mut reply = support::reply(q, false, true);
         reply["rootInfo"]["scoreLead"] = json!(if q["komi"] == 7.5 {
@@ -345,56 +367,63 @@ fn idle_shallow_analysis_classifies_both_servers_before_training_confirmation() 
         });
         reply
     };
-    let mut screened = HashSet::new();
-    let mut opening_order = Vec::new();
-    let first_confirmation = loop {
-        let q = query(&mut engine);
-        if q["maxVisits"] != 64 {
-            break q;
+    let mut request = query(&mut engine);
+    for visits in [8, 64] {
+        let mut screened = HashSet::new();
+        let mut opening_order = Vec::new();
+        while request["maxVisits"] == visits {
+            if request["moves"].as_array().unwrap().len() == 1 {
+                opening_order.push(request["komi"].as_f64().unwrap());
+            }
+            let key = (request["komi"].to_string(), request["moves"].to_string());
+            assert!(screened.insert(key), "shared opening was screened twice");
+            writeln!(engine.get_mut(), "{}", answer(&request)).unwrap();
+            request = query(&mut engine);
         }
-        if q["moves"].as_array().unwrap().len() == 1 {
-            opening_order.push(q["komi"].as_f64().unwrap());
-        }
-        let key = (q["komi"].to_string(), q["moves"].to_string());
-        assert!(screened.insert(key), "shared opening was screened twice");
-        writeln!(engine.get_mut(), "{}", answer(&q)).unwrap();
-    };
-    assert_eq!(first_confirmation["maxVisits"], 512);
-    let review = Review::new(&root.join("reviews"), &root.join("cache")).unwrap();
-    for (source, account, expected) in [
-        (&panda, "me", Category::Comeback),
-        (&fox, "foxplayer", Category::Blunder),
-        (&indexed, "me", Category::Other),
-    ] {
-        let game = Game {
-            id: String::new(),
-            timestamp: None,
-            date: String::new(),
-            result: "B+R".into(),
-            white: "opponent".into(),
-            black: account.into(),
-            path: source.clone(),
-        };
+        // Two 15-position games share their opening. The third has 3 positions,
+        // including a deep cached score that neither sweep needs to search.
         assert_eq!(
-            classify(&review, &game, account, Some(&profile)).unwrap(),
-            expected,
-            "the Overview should already classify {} before the first deep query",
-            source.display()
+            screened.len(),
+            15 + 14 + 2,
+            "library coverage at {visits} visits"
         );
+        assert_eq!(opening_order, [6.5, 6.5, 7.5], "servers should alternate");
+        for (source, account, expected) in [
+            (&panda, "me", Category::Comeback),
+            (&fox, "foxplayer", Category::Blunder),
+            (&indexed, "me", Category::Other),
+        ] {
+            let game = Game {
+                id: String::new(),
+                timestamp: None,
+                date: String::new(),
+                result: "B+R".into(),
+                white: "opponent".into(),
+                black: account.into(),
+                path: source.clone(),
+            };
+            assert_eq!(
+                classify(&review, &game, account, Some(&profile)).unwrap(),
+                expected
+            );
+        }
+        if visits == 8 {
+            // Close with the first refinement outstanding. Every archived preview
+            // must already be durable, so reopening proceeds directly to 64.
+            assert_eq!(request["maxVisits"], 64);
+            drop(c);
+            drop(engine);
+            (c, engine) = launch();
+            request = query(&mut engine);
+            assert_eq!(request["maxVisits"], 64, "reopening repeated the preview");
+        }
     }
+    assert_eq!(review.last_profile().unwrap().as_ref(), Some(&profile));
     assert_eq!(
-        review.last_profile().unwrap().as_ref(),
-        Some(&profile),
-        "a fresh offline Overview needs the background profile before any manual review"
+        request["maxVisits"], 512,
+        "training should start after both sweeps"
     );
-    assert_eq!(
-        opening_order,
-        [6.5, 6.5, 7.5],
-        "both servers should receive a turn before the second game on one server"
-    );
-    // Two 15-position games share the opening position; the older 3-position game has different komi.
-    assert_eq!(screened.len(), 15 + 14 + 3);
-    writeln!(engine.get_mut(), "{}", answer(&first_confirmation)).unwrap();
+    writeln!(engine.get_mut(), "{}", answer(&request)).unwrap();
     let serving = std::thread::spawn(move || {
         loop {
             let mut line = String::new();
@@ -492,7 +521,7 @@ fn newly_synced_game_preempts_training_confirmation_without_accepting_its_stale_
     let next = query(&mut engine);
     assert_eq!(
         (&next["komi"], &next["maxVisits"]),
-        (&json!(7.5), &json!(64))
+        (&json!(7.5), &json!(8))
     );
     writeln!(engine.get_mut(), "{}", support::reply(&next, false, true)).unwrap();
     assert_eq!(query(&mut engine)["komi"], 7.5);

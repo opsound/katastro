@@ -94,7 +94,10 @@ fn check_overview_background_analysis(with_review: bool) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let config = controlled_engine::config(root, &listener);
+    let mut config = controlled_engine::config(root, &listener);
+    let executable = root.join("engine");
+    std::fs::copy(&config.executable, &executable).unwrap();
+    config.executable = executable;
     let mut review = Review::new(&root.join("reviews"), &root.join("cache")).unwrap();
     let mut ogs = Options::ogs(root.join("OGS"));
     ogs.credentials = Arc::new(support::Vault::default());
@@ -153,20 +156,38 @@ fn check_overview_background_analysis(with_review: bool) {
         h.get_by_label("Resume background analysis").click();
         archive_ui::wait_for_label(&mut h, "Pause background analysis");
     }
+    let mut checked_preview = false;
     loop {
         let q = controlled_engine::query(&mut engine);
-        if q["maxVisits"] != 64 {
-            assert_eq!(q["maxVisits"], 512);
+        let visits = q["maxVisits"].as_u64().unwrap();
+        if visits == 64 && !checked_preview {
+            archive_ui::wait_for_label(&mut h, "1 provisional classification");
+            h.get_by_label("Blunders · 100% · 1 of 1 classified loss");
+            h.get_by_label("Game list").click();
+            h.run_steps(3);
+            h.get_by_label("Blunders").click();
+            h.run_steps(3);
+            h.get_by_label("Review 2026/11/03: cedar vs member").hover();
+            archive_ui::wait_for_label(&mut h, "Blunder loss · provisional");
+            h.get_by_label("Comebacks 0/0 wins (—) · Blunders 1/1 loss (100%) · 1 provisional");
+            h.get_by_label("Overview").click();
+            h.run_steps(3);
+            checked_preview = true;
+        }
+        if visits == 512 {
+            assert!(checked_preview);
             break;
         }
+        assert!(matches!(visits, 8 | 64));
         for turn in q["analyzeTurns"].as_array().unwrap() {
             let score = match turn.as_u64().unwrap() {
                 1 => -8.,
-                2 => 24.,
+                2 if visits == 8 => 24.,
+                2 => 12.,
                 _ => 0.,
             };
             let response = json!({"id": q["id"], "turnNumber": turn, "isDuringSearch": false,
-                "rootInfo": {"visits": 64, "scoreLead": score, "winrate": 0.5}});
+                "rootInfo": {"visits": visits, "scoreLead": score, "winrate": 0.5}});
             writeln!(engine.get_mut(), "{response}").unwrap();
         }
     }
@@ -174,8 +195,9 @@ fn check_overview_background_analysis(with_review: bool) {
         &mut h,
         "the overview stayed pending behind deeper training work",
         |h| {
-            h.query_by_label("Blunders · 100% · 1 of 1 classified loss")
+            h.query_by_label("Blunders · 0% · 0 of 1 classified loss")
                 .is_some()
+                && h.query_by_label("1 provisional classification").is_none()
         },
     );
     assert_eq!(h.state().state.source.as_ref(), reviewing.as_ref());
@@ -736,11 +758,15 @@ fn wins_by_play_time_follow_local_dates_and_the_visible_library_scope() {
     if let Some(path) = std::env::var_os("KATASTRO_PLAY_TIMES_PREVIEW") {
         h.render().unwrap().save(path).unwrap();
     }
-    let footer = h.get_by_label("Close library").rect();
+    assert!(
+        h.query_by_label("Close library").is_none(),
+        "the window title already provides a close button"
+    );
+    let window = h.get_by_label("Game library").rect();
     for label in ["Sunday", "Unknown time"] {
         let row = h.get_by_label_contains(&format!("{label} ·")).rect();
         assert!(
-            row.bottom() < footer.top(),
+            window.contains_rect(row),
             "{label} is clipped at the default library size"
         );
     }
@@ -781,7 +807,7 @@ fn wins_by_play_time_follow_local_dates_and_the_visible_library_scope() {
     // Scrolling over the hourly results should move the whole overview while the
     // library's filters and close control remain usable.
     let hour_control = h.get_by_label("By hour").rect();
-    let close = h.get_by_label("Close library").rect();
+    let close = h.get_by_label("Close window").rect();
     let dates = h.get_by_label("Date range").rect();
     let table = h.get_by_label("00:00 · 0 W / 1 L · 0% win rate").rect();
     let scroll = |h: &mut egui_kittest::Harness<'_, katastro::desktop::DesktopApp>, at, dy| {
@@ -797,14 +823,23 @@ fn wins_by_play_time_follow_local_dates_and_the_visible_library_scope() {
     };
     scroll(&mut h, table.center(), -2_000.);
     let last_hour = h.get_by_label("23:00 · 1 W / 2 L · 33% win rate").rect();
-    assert!(last_hour.top() > dates.bottom() && last_hour.bottom() < close.top());
+    let window = h.get_by_label("Game library").rect();
+    assert!(last_hour.top() > dates.bottom() && window.contains_rect(last_hour));
+    let final_row = h
+        .get_by_label("Unknown time · 1 W / 1 L · 50% win rate")
+        .rect();
+    assert!(
+        window.contains_rect(final_row)
+            && window.bottom() - final_row.bottom() < final_row.height() + 8.,
+        "the bottom of the overview should display results: {window:?}, {final_row:?}"
+    );
     assert!(
         h.query_by_label("By hour")
             .is_none_or(|node| node.rect().top() < hour_control.top() - 1.),
         "the time controls stayed stuck above a separately scrolling table"
     );
     assert_eq!(h.get_by_label("Date range").rect(), dates);
-    assert_eq!(h.get_by_label("Close library").rect(), close);
+    assert_eq!(h.get_by_label("Close window").rect(), close);
     scroll(&mut h, last_hour.center(), 2_000.);
     h.get_by_label("OGS games").click();
     h.run_steps(3);
@@ -814,6 +849,11 @@ fn wins_by_play_time_follow_local_dates_and_the_visible_library_scope() {
     h.run_steps(3);
     h.get_by_label("Saturday · 0 W / 1 L · 0% win rate");
     h.get_by_label("00:00 · 0 W / 1 L · 0% win rate");
+    h.get_by_label("Close window").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Game library").is_none());
+    h.get_by_label("Games").click();
+    archive_ui::wait_for_label(&mut h, "Saturday · 0 W / 1 L · 0% win rate");
     h.get_by_label("Game list").click();
     h.run_steps(3);
     h.get_by_label("No matching games.");
@@ -840,12 +880,12 @@ fn overview_compares_overall_and_classified_rates_for_the_same_games() {
     review.save_profile(&profile()).unwrap();
     let mut ogs = Options::ogs(temp.path().join("OGS"));
     ogs.credentials = Arc::new(support::Vault::default());
-    seed_archive(
+    let games = seed_archive(
         &ogs,
         &mut review,
         &profile(),
         &[
-            (1, "maple", "member", "W+R", &[0., 3., -2., -1.]),
+            (1, "maple", "member", "W+R", &[]),
             (3, "maple", "member", "B+R", &[0., -25., 3., 2.]),
             (4, "maple", "member", "W+R", &[0., 26., -1., -2.]),
             (5, "member", "elm", "B+R", &[0., -3., 1., 2.]),
@@ -853,6 +893,7 @@ fn overview_compares_overall_and_classified_rates_for_the_same_games() {
             (7, "elm", "member", "Draw", &[]),
         ],
     );
+    category_scores::cache_scores_at(&mut review, &games[0], &profile(), &[0., 3., -2., -1.], 8);
     drop(review);
     let saved = StatisticsSettings {
         period: Period::Custom(
@@ -886,10 +927,13 @@ fn overview_compares_overall_and_classified_rates_for_the_same_games() {
         "Blunders · 50% · 1 of 2 classified losses · Previous 0 of 1 classified loss · +50 pp",
     );
     h.get_by_label("1 game without a win/loss result");
+    h.get_by_label("Previous period · 1 provisional classification");
+    assert!(h.query_by_label("1 provisional classification").is_none());
     h.get_by_label("Search synced games").focus();
     h.get_by_label("Search synced games").type_text("elm");
     h.run_steps(3);
     h.get_by_label("Win rate · 50% · 1 W / 1 L · Previous 0 W / 0 L · —");
+    assert!(h.query_by_label_contains("provisional").is_none());
     h.get_by_label("Comebacks · — · 0 of 0 classified wins · Previous 0 of 0 classified wins · —");
     h.get_by_label(
         "Blunders · 0% · 0 of 1 classified loss · Previous 0 of 0 classified losses · —",

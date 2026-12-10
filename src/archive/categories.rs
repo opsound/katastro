@@ -1,7 +1,6 @@
-//! Classify the synced player's recorded games using durable KataGo point estimates.
+//! Classify the synced player's recorded games using the strongest available point estimates.
 use super::{Game, rank_history};
 use crate::{Color, Document, EngineProfile, Result, Review, analysis::MIN_CACHE_VISITS};
-use rusqlite::{OptionalExtension, params};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
@@ -41,9 +40,34 @@ pub enum Evidence {
         won: bool,
         largest_gain: f64,
         complete: bool,
+        confirmed_gain: Option<f64>,
+        confirmed_complete: bool,
     },
 }
 impl Evidence {
+    pub fn provisional(self, thresholds: Thresholds) -> bool {
+        let Self::Scored {
+            confirmed_gain,
+            confirmed_complete,
+            won,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        match self.category(thresholds) {
+            Category::Comeback | Category::Blunder => {
+                let limit = if won {
+                    thresholds.comeback
+                } else {
+                    thresholds.blunder
+                };
+                confirmed_gain.is_none_or(|gain| gain < limit)
+            }
+            Category::Other => !confirmed_complete,
+            _ => false,
+        }
+    }
     pub fn category(self, thresholds: Thresholds) -> Category {
         match self {
             Self::Scored {
@@ -138,32 +162,35 @@ pub fn evidence(
     };
     // One read transaction keeps the starting score and the rest of the recorded
     // line consistent when a worker refines positions during the scan.
-    let cache = review.cache.unchecked_transaction()?;
-    let mut scores = cache.prepare_cached(
-        "SELECT json_extract(result, '$.score_lead') FROM analysis WHERE key=?1 AND visits>=?2",
-    )?;
-    let mut score = |node| -> Result<Option<f64>> {
+    let _transaction = review.cache.unchecked_transaction()?;
+    let score = |node| {
         let Ok(position) = doc.position(node) else {
             return Ok(None);
         };
-        Ok(scores
-            .query_row(
-                params![position.analysis_key(profile)?, MIN_CACHE_VISITS as i64],
-                |r| r.get(0),
-            )
-            .optional()?)
+        review.library_score(&position.analysis_key(profile)?)
     };
-    let Some(start) = score(doc.mainline[0])? else {
+    let Some((start, start_visits)) = score(doc.mainline[0])? else {
         return Ok(Evidence::Unscored { player: owner, won });
     };
     let mut complete = true;
     let mut largest_gain: f64 = 0.0;
+    let mut confirmed_complete = start_visits >= MIN_CACHE_VISITS;
+    let mut confirmed_gain = confirmed_complete.then_some(0.0_f64);
     for &node in &doc.mainline[1..] {
         match score(node)? {
-            Some(value) => {
-                largest_gain = largest_gain.max(winner.other().perspective(value - start))
+            Some((value, visits)) => {
+                let gain = winner.other().perspective(value - start);
+                largest_gain = largest_gain.max(gain);
+                if visits < MIN_CACHE_VISITS {
+                    confirmed_complete = false;
+                } else if let Some(best) = &mut confirmed_gain {
+                    *best = best.max(gain);
+                }
             }
-            None => complete = false,
+            None => {
+                complete = false;
+                confirmed_complete = false;
+            }
         }
     }
     Ok(Evidence::Scored {
@@ -171,5 +198,7 @@ pub fn evidence(
         won,
         largest_gain,
         complete,
+        confirmed_gain,
+        confirmed_complete,
     })
 }

@@ -1,6 +1,9 @@
 //! Durable analysis components; user variations stay in the review database.
 use super::*;
-use crate::{Analysis, EngineProfile, analysis::MIN_CACHE_VISITS};
+use crate::{
+    Analysis, EngineProfile,
+    analysis::{LIBRARY_PREVIEW_VISITS, MIN_CACHE_VISITS},
+};
 use std::collections::BTreeMap;
 fn read_analysis(db: &Connection, key: &str, visits: u64) -> Result<Option<Analysis>> {
     let value: Option<String> = db
@@ -16,6 +19,34 @@ fn read_analysis(db: &Connection, key: &str, visits: u64) -> Result<Option<Analy
         .transpose()
 }
 impl Review {
+    pub fn store_library_preview(&mut self, key: &str, analysis: &Analysis) -> Result<()> {
+        if analysis.visits >= MIN_CACHE_VISITS {
+            return self.store_analysis(key, analysis);
+        }
+        analysis.validate()?;
+        if analysis.visits >= LIBRARY_PREVIEW_VISITS {
+            self.cache.execute(
+                "INSERT INTO library_previews(key,visits,score_lead)
+                 SELECT ?1,?2,?3 WHERE NOT EXISTS (SELECT 1 FROM analysis WHERE key=?1 AND visits>=?4)
+                 ON CONFLICT(key) DO UPDATE SET visits=excluded.visits, score_lead=excluded.score_lead
+                 WHERE excluded.visits >= library_previews.visits",
+                params![key, analysis.visits as i64, analysis.score_lead, MIN_CACHE_VISITS as i64],
+            )?;
+        }
+        Ok(())
+    }
+    /// Return Black's estimated lead and the visits used for that score.
+    pub fn library_score(&self, key: &str) -> Result<Option<(f64, u64)>> {
+        let mut scores = self.cache.prepare_cached(
+            "SELECT json_extract(result, '$.score_lead'), visits FROM analysis WHERE key=?1 AND visits>=?2
+             UNION ALL SELECT score_lead, visits FROM library_previews WHERE key=?1 LIMIT 1",
+        )?;
+        Ok(scores
+            .query_row(params![key, MIN_CACHE_VISITS as i64], |row| {
+                Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
+            })
+            .optional()?)
+    }
     pub fn analysis_key(&self, node: NodeId, profile: &EngineProfile) -> Result<String> {
         let position = self
             .document
@@ -45,6 +76,7 @@ impl Review {
             eligible
         };
         transaction.execute("INSERT INTO analysis(key,visits,result) VALUES (?1,?2,?3) ON CONFLICT(key) DO UPDATE SET visits=excluded.visits,result=excluded.result WHERE excluded.visits >= analysis.visits",params![key,i64::try_from(combined.visits)?,serde_json::to_string(&combined)?])?;
+        transaction.execute("DELETE FROM library_previews WHERE key=?1", [key])?;
         transaction.commit()?;
         Ok(())
     }
@@ -67,7 +99,7 @@ impl Review {
     }
     pub fn clear_analysis(&mut self) -> Result<()> {
         self.cache
-            .execute_batch("BEGIN; DELETE FROM analysis; DELETE FROM training_games; COMMIT;")?;
+            .execute_batch("BEGIN; DELETE FROM analysis; DELETE FROM library_previews; DELETE FROM training_games; COMMIT;")?;
         Ok(())
     }
     pub fn save_profile(&self, profile: &EngineProfile) -> Result<()> {

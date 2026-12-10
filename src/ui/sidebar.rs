@@ -18,27 +18,32 @@ pub(super) fn review_controls(
     let mut muted = snapshot.sound_muted;
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = Vec2::new(7.0, 5.0);
-        ui.horizontal_wrapped(|ui| {
-            for (visible, label, enabled, action) in [
-                ("Open", "Open SGF", true, Action::Open),
-                (
-                    "Export",
-                    "Export SGF",
-                    snapshot.document.is_some(),
-                    Action::Export,
-                ),
-                ("Games", "Games", true, Action::Games),
-                ("Train", "Training", true, Action::Training),
-                ("Engine", "Engine settings", true, Action::Settings),
-            ] {
-                let response = ui.add_enabled(enabled, egui::Button::new(visible));
-                response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
-                if response.on_hover_text(label).clicked() {
-                    out.push(action);
-                }
+        let mut button = |ui: &mut egui::Ui, text: &str, label: &str, action| {
+            let response = ui.button(text);
+            response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+            if response.on_hover_text(label).clicked() {
+                out.push(action);
             }
+        };
+        ui.horizontal_wrapped(|ui| {
+            button(ui, "Games", "Games", Action::Games);
+            button(ui, "Train", "Training", Action::Training);
+            button(ui, "Play AI", "Play AI", Action::PlayAi);
             if snapshot.document.is_none() {
                 super::mute_stones(ui, &mut muted);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding.y = 2.0;
+            if snapshot.document.is_some() {
+                button(ui, "Open", "Open SGF", Action::Open);
+                button(ui, "Export", "Export SGF", Action::Export);
+            }
+            button(ui, "Engine", "Engine settings", Action::Settings);
+            if let Some(name) = snapshot.source.as_ref().and_then(|path| path.file_name()) {
+                let name = name.to_string_lossy();
+                ui.add(egui::Label::new(caption(name.as_ref())).truncate())
+                    .on_hover_text(name.as_ref());
             }
         });
     });
@@ -62,14 +67,6 @@ pub(super) fn review_controls(
                 },
             );
         }
-    }
-    if let Some(source) = &snapshot.source {
-        ui.add(
-            egui::Label::new(caption(
-                source.file_name().unwrap_or_default().to_string_lossy(),
-            ))
-            .truncate(),
-        );
     }
     if let (Some(doc), Some(board)) = (&snapshot.document, &snapshot.board) {
         ui.columns(2, |columns| {

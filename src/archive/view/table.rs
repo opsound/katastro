@@ -52,9 +52,10 @@ struct Row<'a> {
     condition: u8,
     points: f64,
     category: Category,
+    provisional: bool,
 }
 impl<'a> Row<'a> {
-    fn new(game: &'a Game, state: &'a Snapshot, category: Category) -> Self {
+    fn new(game: &'a Game, state: &'a Snapshot, category: Category, provisional: bool) -> Self {
         let (white, _) = player(&game.white);
         let (black, _) = player(&game.black);
         let (winner, condition, kind, points) = outcome(&game.result);
@@ -73,6 +74,7 @@ impl<'a> Row<'a> {
             condition: kind,
             points,
             category,
+            provisional,
         }
     }
     fn matches_query(&self, query: &str) -> bool {
@@ -81,7 +83,7 @@ impl<'a> Row<'a> {
             || self.game.result.to_lowercase().contains(query)
     }
 
-    fn show_cell(&self, ui: &mut egui::Ui, column: usize) -> bool {
+    fn show_cell(&self, ui: &mut egui::Ui, column: usize) -> egui::Response {
         let value = &self.cells[column];
         if column == 0 {
             let won = (self.cells[3] == "White"
@@ -99,15 +101,18 @@ impl<'a> Row<'a> {
                     ),
                 )
             });
-            return response
-                .on_hover_text(match self.category {
-                    Category::Comeback => "Comeback win",
-                    Category::Blunder => "Blunder loss",
-                    Category::Other => "Classified game below the selected threshold",
-                    Category::Pending => "Category pending analysis",
-                    Category::Unavailable => "Game category unavailable",
-                })
-                .clicked();
+            let category = match self.category {
+                Category::Comeback => "Comeback win",
+                Category::Blunder => "Blunder loss",
+                Category::Other => "Classified game below the selected threshold",
+                Category::Pending => "Category pending analysis",
+                Category::Unavailable => "Game category unavailable",
+            };
+            return if self.provisional {
+                response.on_hover_text(format!("{category} · provisional"))
+            } else {
+                response.on_hover_text(category)
+            };
         }
         if matches!(column, 1 | 2) {
             let (name, rating) = player(value);
@@ -129,16 +134,15 @@ impl<'a> Row<'a> {
                 );
             }
             ui.add(egui::Label::new(text).truncate().selectable(false))
-                .on_hover_text(value);
+                .on_hover_text(value)
         } else {
             ui.add(
                 egui::Label::new(RichText::new(value).color(Color32::from_gray(220)))
                     .truncate()
                     .selectable(false),
             )
-            .on_hover_text(value);
+            .on_hover_text(value)
         }
-        false
     }
     fn compare(&self, other: &Self, column: usize) -> Ordering {
         let date_order = self
@@ -170,7 +174,7 @@ impl<'a> Row<'a> {
     }
 }
 pub(super) fn matches_search(game: &Game, state: &Snapshot, query: &str) -> bool {
-    query.is_empty() || Row::new(game, state, Category::Pending).matches_query(query)
+    query.is_empty() || Row::new(game, state, Category::Pending, false).matches_query(query)
 }
 
 fn outcome(value: &str) -> (&str, String, u8, f64) {
@@ -211,13 +215,18 @@ pub(super) struct Filter<'a> {
     pub compare: bool,
 }
 
+pub enum RowAction {
+    Review(PathBuf),
+    Reveal(PathBuf),
+}
+
 pub(super) fn show(
     ui: &mut egui::Ui,
     states: &[&Snapshot],
     sort: &mut Sort,
     filter: Filter<'_>,
     overview: Option<&mut Overview>,
-) -> Option<PathBuf> {
+) -> Option<RowAction> {
     let query = filter.search.trim().to_lowercase();
     let total = states.iter().map(|s| s.games.len()).sum::<usize>();
     let mut rows = Vec::new();
@@ -238,11 +247,12 @@ pub(super) fn show(
             }
             let evidence = filter.evidence.get(&game.path).copied().unwrap_or_default();
             let category = evidence.category(filter.thresholds);
+            let provisional = evidence.provisional(filter.thresholds);
             let show_row = overview.is_none()
                 && bucket == Bucket::Current
                 && filter.category.is_none_or(|c| c == category);
             if show_row || !query.is_empty() {
-                let row = Row::new(game, state, category);
+                let row = Row::new(game, state, category, provisional);
                 if !row.matches_query(&query) {
                     continue;
                 }
@@ -261,7 +271,7 @@ pub(super) fn show(
                 }
                 stats.times.count_game(&game.date, evidence);
             }
-            stats.count(category, evidence.won());
+            stats.count(category, evidence.won(), provisional);
         }
     }
     if let Some(overview) = overview {
@@ -285,7 +295,8 @@ pub(super) fn show(
             ui.label(format!("Previous {range} · {}", previous.summary(None)));
         }
     }
-    let mut open = None;
+    let mut action = None;
+    let popup_was_open = egui::Popup::is_any_open(ui.ctx());
     if rows.is_empty() {
         ui.label(if total == 0 {
             "Connect in Sync settings to download games."
@@ -294,15 +305,6 @@ pub(super) fn show(
         });
     }
     let width = ui.available_width().max(800.);
-    // Reserve the header and the window's close controls; the body
-    // consumes the remaining height instead of imposing a fixed pixel cap.
-    let body_height = (ui.available_height()
-        - 32.
-        - (ui.text_style_height(&egui::TextStyle::Body) + 2. * ui.spacing().button_padding.y)
-            .max(ui.spacing().interact_size.y)
-        - 6.
-        - 4. * ui.spacing().item_spacing.y)
-        .max(0.);
     egui::ScrollArea::horizontal()
         .id_salt("library-table-horizontal")
         .content_margin(0.)
@@ -320,7 +322,6 @@ pub(super) fn show(
                 .column(Column::initial(78.).at_least(65.).clip(true))
                 .column(Column::initial(150.).at_least(130.).clip(true))
                 .column(Column::remainder().at_least(80.).clip(true))
-                .max_scroll_height(body_height)
                 .min_scrolled_height(0.)
                 .auto_shrink([false, false])
                 .header(32., |mut header| {
@@ -376,24 +377,33 @@ pub(super) fn show(
                     });
                     body.rows(30., rows.len(), |mut row| {
                         let entry = &rows[row.index()];
+                        let mut clicked_cell = None;
                         for column in 0..HEADINGS.len() {
                             row.col(|ui| {
-                                if entry.show_cell(ui, column) {
-                                    open = Some(entry.game.path.clone());
+                                let response = entry.show_cell(ui, column);
+                                if response.clicked() || response.secondary_clicked() {
+                                    clicked_cell = Some(response);
                                 }
                             });
                         }
-                        let response = row.response();
-                        if response
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            open = Some(entry.game.path.clone());
+                        let response = clicked_cell
+                            .unwrap_or_else(|| row.response())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if response.clicked() && !popup_was_open {
+                            action = Some(RowAction::Review(entry.game.path.clone()));
                         }
+                        egui::Popup::context_menu(&response)
+                            .id(egui::Id::new(("archive-game-menu", &entry.game.path)))
+                            .show(|ui| {
+                                if ui.button("Show in Finder").clicked() {
+                                    action = Some(RowAction::Reveal(entry.game.path.clone()));
+                                    ui.close();
+                                }
+                            });
                     });
                 });
         });
-    open
+    action
 }
 
 fn trophy(ui: &mut egui::Ui, won: bool, date: &str) {

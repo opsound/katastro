@@ -201,13 +201,17 @@ fn ogs_filter_trains_the_selected_account_and_opens_its_original_when_game_ids_m
     wait_for(&mut h, "the seeded Fox game was not loaded", |h| {
         h.query_by_label_contains(FOX_ROW).is_some()
     });
+    assert!(h.query_by_label("Sync Pandanet now").is_none());
+    assert!(h.query_by_label("Pandanet history").is_none());
     h.query_by_label("OGS games")
         .expect("the Games window needs an OGS filter")
         .click();
     h.run();
     assert!(h.query_by_label_contains(FOX_ROW).is_none());
+    assert!(h.query_by_label("Train on OGS").is_none());
     h.get_by_label("Sync settings").click();
     h.run();
+    h.get_by_label("OGS history");
     connect(&mut h);
     h.get_by_label("Sync settings").click();
     h.run();
@@ -226,7 +230,7 @@ fn ogs_filter_trains_the_selected_account_and_opens_its_original_when_game_ids_m
     h.get_by_label("OGS games").click();
     h.run();
     assert!(h.query_by_label_contains(FOX_ROW).is_none());
-    h.get_by_label("Train from these games").click();
+    h.get_by_label("Train on OGS").click();
     h.run();
     assert_eq!(
         h.get_by_label("Training player name").value().as_deref(),
@@ -262,6 +266,8 @@ fn ogs_filter_trains_the_selected_account_and_opens_its_original_when_game_ids_m
         h.query_by_label("Comebacks 0/0 wins (—) · Blunders 0/0 losses (—) · 1 unavailable")
             .is_some()
     });
+    h.get_by_label("Sync settings").click();
+    h.run();
     h.get_by_label("Sync OGS now").click();
     wait_for(
         &mut h,

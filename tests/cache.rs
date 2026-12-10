@@ -20,6 +20,36 @@ fn sample(visits: u64) -> Analysis {
 }
 
 #[test]
+fn preview_scores_keep_the_strongest_compatible_result_until_cache_eviction() {
+    let temp = TempDir::new().unwrap();
+    let source = temp.path().join("game.sgf");
+    fs::write(&source, "(;SZ[9];B[dd])").unwrap();
+    let mut review = Review::new(&temp.path().join("review"), &temp.path().join("cache")).unwrap();
+    review.import(&source).unwrap();
+    let key = review.analysis_key(1, &profile()).unwrap();
+    for (visits, score_lead, expected) in
+        [(7, 3.0, None), (16, 9.0, Some(9.0)), (8, 2.0, Some(9.0))]
+    {
+        review
+            .store_library_preview(
+                &key,
+                &Analysis {
+                    score_lead,
+                    ..sample(visits)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            review.library_score(&key).unwrap().map(|(score, _)| score),
+            expected
+        );
+    }
+    assert!(review.cached_analysis(&profile()).unwrap().is_empty());
+    review.clear_analysis().unwrap();
+    assert_eq!(review.library_score(&key).unwrap(), None);
+}
+
+#[test]
 fn root_setup_and_root_move_keep_distinct_analysis_histories_and_cached_results() {
     use katastro::{Document, scheduler::Scheduler};
     let temp = TempDir::new().unwrap();

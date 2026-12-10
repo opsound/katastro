@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod protocol;
 pub const MIN_CACHE_VISITS: u64 = 64;
+pub const LIBRARY_PREVIEW_VISITS: u64 = 8;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SuggestedMove {
     pub point: Option<crate::Point>,

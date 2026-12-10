@@ -85,7 +85,7 @@ fn shallow_screening_resumes_into_statistics_and_training_from_the_same_scores()
             .unwrap(),
         1
     );
-    background.screen_game(&source).unwrap();
+    background.preview_game(&source).unwrap();
     assert!(background.next_request().unwrap().is_none());
     assert!(
         review.cached_analysis(&profile()).unwrap().contains_key(&2),

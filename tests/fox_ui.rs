@@ -55,6 +55,12 @@ fn server_filter_opens_fox_original_and_training_uses_fox_account() {
     });
     h.get_by_label("All servers");
     wait_for(&mut h, fox, |h| h.query_by_label_contains(fox).is_some());
+    assert!(
+        h.query_by_label_contains("Train from these games")
+            .is_none()
+            && h.query_by_label_contains("Train on ").is_none(),
+        "training needs an explicitly selected server"
+    );
     assert_eq!(h.query_all_by_label_contains("You won on ").count(), 2);
     h.get_by_label("Sort by Server").click();
     h.run_steps(3);
@@ -84,7 +90,10 @@ fn server_filter_opens_fox_original_and_training_uses_fox_account() {
     h.get_by_label_contains(panda);
     h.get_by_label("Fox games").click();
     h.run_steps(3);
-    h.get_by_label("Train from these games").click();
+    h.get_by_label("Comebacks").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains(fox).is_none());
+    h.get_by_label("Train on Fox").click();
     h.run_steps(3);
     assert_eq!(
         h.get_by_label("Training player name").value().as_deref(),
@@ -94,6 +103,8 @@ fn server_filter_opens_fox_original_and_training_uses_fox_account() {
     h.get_by_label("Back to review").click();
     h.run_steps(3);
     h.get_by_label("Games").click();
+    h.run_steps(3);
+    h.get_by_label("All categories").click();
     h.run_steps(3);
     h.get_by_label_contains(fox).click();
     wait_for(&mut h, "the Fox review did not open", |h| {
@@ -127,15 +138,26 @@ fn fox_settings_connect_with_only_a_username_and_keep_pandanet_separate() {
     let mut h = archive_desktop(root.path(), vec![panda, fox], vec2(1200., 900.));
     h.get_by_label("Games").click();
     h.run_steps(3);
-    h.get_by_label("Sync settings").click();
+    h.get_by_label("Fox games").click();
     h.run_steps(3);
-    h.get_by_label("Fox sync").click();
+    h.get_by_label("Sync settings").click();
     h.run_steps(3);
     assert!(h.query_by_label("Pandanet password").is_none());
     assert!(h.query_by_label("Remember login in Keychain").is_none());
     h.get_by_label("Sync Fox now");
     h.get_by_label("Fox username").focus();
     h.get_by_label("Fox username").type_text("foxplayer");
+    h.run_steps(3);
+    h.get_by_label("Pandanet games").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.query_by_label("Fox username")
+            .and_then(|field| field.value())
+            .as_deref(),
+        Some("foxplayer"),
+        "browsing another archive should preserve the Fox connection draft"
+    );
+    h.get_by_label("All servers").click();
     h.run_steps(3);
     h.get_by_label("Connect and sync").click();
     select_all_time(&mut h);

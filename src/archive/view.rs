@@ -14,6 +14,7 @@ mod play_times;
 mod rank_chart;
 mod table;
 mod thresholds;
+pub use table::RowAction;
 #[derive(Default)]
 pub struct View {
     pub open: bool,
@@ -35,7 +36,7 @@ pub struct View {
 }
 pub struct Actions {
     pub command: Option<(Server, Command)>,
-    pub review: Option<PathBuf>,
+    pub game: Option<RowAction>,
     pub train: bool,
 }
 fn limit_label(limit: Option<usize>) -> String {
@@ -71,7 +72,7 @@ impl View {
             std::iter::once(None).chain(states.iter().map(|(snapshot, _)| Some(snapshot.server)));
         for filter in filters {
             let text = filter.map_or("All servers", Server::label);
-            let response = ui.selectable_label(self.filter == filter, text);
+            let response = ui.selectable_value(&mut self.filter, filter, text);
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::SelectableLabel,
@@ -83,14 +84,6 @@ impl View {
                     },
                 )
             });
-            if response.clicked() {
-                self.filter = filter;
-                if let Some((other, _)) = states.iter().find(|(s, _)| Some(s.server) == filter) {
-                    let settings_open = self.settings_open;
-                    self.show(other);
-                    self.settings_open = settings_open;
-                }
-            }
         }
         if has_games && !self.show_overview {
             ui.separator();
@@ -120,11 +113,12 @@ impl View {
         &mut self,
         ctx: &egui::Context,
         states: &[(&Snapshot, &Path)],
+        finder_error: Option<&str>,
         background_controls: impl FnOnce(&mut egui::Ui),
     ) -> Actions {
         let mut actions = Actions {
             command: None,
-            review: None,
+            game: None,
             train: false,
         };
         let mut open = self.open;
@@ -134,9 +128,14 @@ impl View {
             .default_width(1000.)
             .default_height((ctx.content_rect().height() - 40.).clamp(200., 720.))
             .show(ctx, |ui| {
+                let server = if self.settings_open {
+                    self.server
+                } else {
+                    self.filter.unwrap_or(self.server)
+                };
                 let Some((state, folder)) = states
                     .iter()
-                    .find(|(s, _)| s.server == self.server)
+                    .find(|(s, _)| s.server == server)
                     .or_else(|| states.first())
                 else {
                     return;
@@ -151,9 +150,9 @@ impl View {
                         "{} synced games",
                         states.iter().map(|(s, _)| s.games.len()).sum::<usize>()
                     ));
-                    if ui
-                        .add_enabled(has_games, egui::Button::new("Train from these games"))
-                        .clicked()
+                    if let Some(server) = self.filter
+                        && has_games
+                        && ui.button(format!("Train on {}", server.label())).clicked()
                     {
                         actions.train = true;
                         close = true;
@@ -164,43 +163,6 @@ impl View {
                         } else {
                             self.show(state);
                         }
-                    }
-                    if state.syncing {
-                        if ui
-                            .button(format!("Pause {} sync", state.server.label()))
-                            .clicked()
-                        {
-                            actions.command = Some((state.server, Command::SetAutomatic(false)));
-                        }
-                    } else if ui
-                        .add_enabled(
-                            !state.username.is_empty(),
-                            egui::Button::new(format!("Sync {} now", state.server.label())),
-                        )
-                        .clicked()
-                    {
-                        actions.command = Some((state.server, Command::SyncNow));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} history", state.server.label()));
-                    let mut limit = state.limit;
-                    egui::ComboBox::from_id_salt("pandanet-history-limit")
-                        .selected_text(limit_label(limit))
-                        .show_ui(ui, |ui| {
-                            for choice in
-                                [Some(50), Some(100), Some(200), Some(500), Some(1000), None]
-                            {
-                                ui.selectable_value(&mut limit, choice, limit_label(choice));
-                            }
-                        });
-                    if limit != state.limit {
-                        actions.command = Some((state.server, Command::SetLimit(limit)));
-                    }
-                    ui.small("Older downloads are kept.");
-                    if !self.settings_open && !state.syncing {
-                        ui.separator();
-                        ui.label(&state.status);
                     }
                 });
                 if self.settings_open {
@@ -213,6 +175,7 @@ impl View {
                                     format!("{} sync", other.server.label()),
                                 )
                                 .clicked()
+                                && self.server != other.server
                             {
                                 self.show(other);
                             }
@@ -270,8 +233,22 @@ impl View {
                             ));
                         }
                     });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_enabled_ui(!state.username.is_empty(), |ui| {
+                            let (label, command) = if state.syncing {
+                                (
+                                    format!("Pause {} sync", state.server.label()),
+                                    Command::SetAutomatic(false),
+                                )
+                            } else {
+                                (
+                                    format!("Sync {} now", state.server.label()),
+                                    Command::SyncNow,
+                                )
+                            };
+                            if ui.button(label).clicked() {
+                                actions.command = Some((state.server, command));
+                            }
                             let mut automatic = state.automatic;
                             if ui.checkbox(&mut automatic, "Automatic sync").changed() {
                                 actions.command =
@@ -287,6 +264,23 @@ impl View {
                             }
                         });
                     });
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} history", state.server.label()));
+                        let mut limit = state.limit;
+                        egui::ComboBox::from_id_salt("archive-history-limit")
+                            .selected_text(limit_label(limit))
+                            .show_ui(ui, |ui| {
+                                for choice in
+                                    [Some(50), Some(100), Some(200), Some(500), Some(1000), None]
+                                {
+                                    ui.selectable_value(&mut limit, choice, limit_label(choice));
+                                }
+                            });
+                        if limit != state.limit {
+                            actions.command = Some((state.server, Command::SetLimit(limit)));
+                        }
+                        ui.small("Older downloads are kept.");
+                    });
                     ui.small(format!("Originals: {}", folder.display()));
                     ui.separator();
                 }
@@ -301,7 +295,7 @@ impl View {
                 } else if self.settings_open {
                     ui.label(&state.status);
                 }
-                if let Some(error) = &state.error {
+                for error in state.error.as_deref().into_iter().chain(finder_error) {
                     ui.colored_label(egui::Color32::from_rgb(255, 151, 136), error);
                 }
                 if !state.failures.is_empty() {
@@ -362,13 +356,8 @@ impl View {
                     compare: statistics.compare,
                 };
                 if self.show_overview {
-                    let button_height = (ui.text_style_height(&egui::TextStyle::Body)
-                        + 2. * ui.spacing().button_padding.y)
-                        .max(ui.spacing().interact_size.y);
-                    let footer = button_height + 3. * ui.spacing().item_spacing.y + 6.;
                     egui::ScrollArea::vertical()
                         .id_salt("games-overview")
-                        .max_height((ui.available_height() - footer).max(0.))
                         .content_margin(0.)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -380,14 +369,9 @@ impl View {
                                 Some(&mut self.overview),
                             );
                         });
-                } else if let Some(path) = table::show(ui, &snapshots, &mut self.sort, filter, None)
-                {
-                    actions.review = Some(path);
-                    close = true;
-                }
-                ui.separator();
-                if ui.button("Close library").clicked() {
-                    close = true;
+                } else {
+                    actions.game = table::show(ui, &snapshots, &mut self.sort, filter, None);
+                    close |= matches!(actions.game, Some(RowAction::Review(_)));
                 }
             });
         self.open = open && !close;

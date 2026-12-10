@@ -18,7 +18,6 @@ pub enum Action {
     Open,
     Export,
     Settings,
-    Pandanet,
     PlayAi,
     Games,
     Training,
@@ -76,7 +75,9 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Snapshot) -> Vec<Action> {
             if input.consume_key(egui::Modifiers::COMMAND, egui::Key::O) {
                 out.push(Action::Open);
             }
-            if input.consume_key(egui::Modifiers::COMMAND, egui::Key::S) {
+            if snapshot.document.is_some()
+                && input.consume_key(egui::Modifiers::COMMAND, egui::Key::S)
+            {
                 out.push(Action::Export);
             }
             if snapshot.document.is_some()
@@ -123,18 +124,8 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Snapshot) -> Vec<Action> {
                             if snapshot.running { ACCENT } else { MUTED },
                         )
                     };
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Play AI").clicked() {
-                            out.push(Action::PlayAi);
-                        }
-                        if ui.small_button("Pandanet").clicked() {
-                            out.push(Action::Pandanet);
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(text).color(color)).truncate())
-                                .on_hover_text(text);
-                        });
-                    });
+                    ui.add(egui::Label::new(RichText::new(text).color(color)).truncate())
+                        .on_hover_text(text);
                 });
             if let Some(doc) = &snapshot.document {
                 egui::Panel::bottom("review-tree")

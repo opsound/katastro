@@ -8,6 +8,65 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[test]
+#[ignore = "times both library passes with real KataGo and a local 19×19 SGF"]
+fn library_statistics_coverage_latency() {
+    use katastro::{
+        engine::{Engine, EngineEvent},
+        training::{Phase, Trainer},
+    };
+    let source = PathBuf::from(std::env::var_os("KATASTRO_TEST_SGF").unwrap());
+    let config = EngineConfig {
+        executable: std::env::var_os("KATASTRO_TEST_ENGINE").unwrap().into(),
+        model: std::env::var_os("KATASTRO_TEST_MODEL").unwrap().into(),
+        analysis: Default::default(),
+    };
+    let doc = Document::parse(&std::fs::read(&source).unwrap()).unwrap();
+    assert_eq!(doc.size, 19);
+    let profile = Engine::profile(&config).unwrap();
+    for preview in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let reviews = temp.path().join("reviews");
+        let cache = temp.path().join("cache");
+        let mut trainer = Trainer::new(&reviews, &cache, temp.path(), profile.clone()).unwrap();
+        let start = Instant::now();
+        let mut engine = Engine::spawn(&config).unwrap();
+        if preview {
+            trainer.preview_game(&source).unwrap();
+        } else {
+            trainer.screen_game(&source).unwrap();
+        }
+        while trainer.snapshot().phase != Phase::Idle {
+            while let Some(request) = trainer.next_request().unwrap() {
+                engine.send(&request).unwrap();
+            }
+            match engine.recv_timeout(Duration::from_secs(60)).unwrap() {
+                EngineEvent::Response(reply) => trainer.accept(&reply, 0.5).unwrap(),
+                EngineEvent::Diagnostic(_) => {}
+                event => panic!("KataGo stopped during screening: {event:?}"),
+            }
+        }
+        let elapsed = start.elapsed();
+        drop(engine);
+        let mut review = Review::new(&reviews, &cache).unwrap();
+        review.import(&source).unwrap();
+        let budget = if preview { 8 } else { 64 };
+        for &node in &doc.mainline {
+            let key = review.analysis_key(node, &profile).unwrap();
+            assert!(
+                review
+                    .library_score(&key)
+                    .unwrap()
+                    .is_some_and(|(_, visits)| visits >= budget)
+            );
+        }
+        println!(
+            "{} positions at {budget} visits in {elapsed:.2?}",
+            doc.mainline.len()
+        );
+    }
+}
+
 fn until(client: &Client, predicate: impl Fn(&Snapshot) -> bool) -> Snapshot {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {

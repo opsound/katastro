@@ -218,10 +218,6 @@ impl DesktopApp {
                 self.library.view.open = false;
                 Some(Command::SuspendForPlay)
             }
-            Action::Pandanet => {
-                self.library.show_settings(crate::archive::Server::Pandanet);
-                None
-            }
             Action::Settings => {
                 self.settings.show(&self.state.config);
                 None
@@ -374,7 +370,10 @@ impl eframe::App for DesktopApp {
         }
         self.library.categories(&self.state, config_changed, true);
         if self.library.view.open {
-            for action in self.library.render(ui.ctx(), &self.state) {
+            for action in self
+                .library
+                .render(ui.ctx(), &self.state, self.dialogs.as_mut())
+            {
                 self.action(action, frame);
             }
         }

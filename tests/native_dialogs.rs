@@ -6,6 +6,24 @@ use std::{
 };
 
 #[test]
+fn finder_reports_when_the_games_original_has_disappeared() {
+    use katastro::dialogs::{FileDialogs, NativeDialogs};
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("unavailable game.sgf");
+    let (tx, rx) = mpsc::channel();
+    NativeDialogs.reveal_in_finder(missing, Box::new(move |result| tx.send(result).unwrap()));
+    let error = rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("unavailable game.sgf"),
+        "{error}"
+    );
+}
+
+#[test]
 #[ignore = "opens real AppKit sheets; requires a macOS graphical session"]
 fn native_open_and_export_sheets_cancel_without_crashing_or_losing_the_review() {
     let temp = tempfile::TempDir::new().unwrap();
