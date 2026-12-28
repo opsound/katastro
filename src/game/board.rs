@@ -49,7 +49,7 @@ impl Board {
         if point.x >= self.size || point.y >= self.size {
             return None;
         }
-        self.cells[point.y * self.size + point.x]
+        self.cells[point.index(self.size)]
     }
     /// Black's area lead when both players accept all remaining stones as alive.
     pub fn area_lead(&self, komi: f64) -> f64 {
@@ -126,7 +126,7 @@ impl Board {
             if point.x >= self.size || point.y >= self.size {
                 return Err("Move is outside the board".into());
             }
-            let index = point.y * self.size + point.x;
+            let index = point.index(self.size);
             if self.cells[index].is_some() {
                 return Err("That intersection is occupied".into());
             }

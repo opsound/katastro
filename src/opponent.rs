@@ -162,15 +162,16 @@ fn run(
             engine.send(&q)?;
             let deadline = Instant::now() + Duration::from_secs(120);
             loop {
-                match rx.recv_timeout(Duration::from_millis(12)) {
+                match rx.try_recv() {
                     Ok(Input::Resign) => break true,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                    Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                     _ => {}
                 }
                 if Instant::now() >= deadline {
                     return Err("KataGo timed out waiting for a move".into());
                 }
-                let Some(event) = engine.try_recv() else {
+                // Wait on the engine, which can send many messages before its reply.
+                let Ok(event) = engine.recv_timeout(Duration::from_millis(12)) else {
                     continue;
                 };
                 match event {

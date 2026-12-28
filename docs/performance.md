@@ -77,3 +77,7 @@ Position keys used to hash the complete move history of every position, so the c
 KATASTRO_SGF_DIR=/absolute/path/to/games \
 cargo test --release --test import_performance cached_library -- --ignored --nocapture
 ```
+
+## Sampling an opponent's move
+
+Choosing a human-like reply copied and replayed the whole game for each legal candidate. It now replays the game once and tests every candidate against that board and ko history. For a synthetic 200-move 19×19 game with 362 weighted moves, the median of 21 release-build samples fell from 22.08 ms to 0.10 ms.

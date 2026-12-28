@@ -38,7 +38,7 @@ pub(super) fn board_view(
     let move_number = |point: Point| {
         snapshot
             .move_numbers
-            .get(point.y * doc.size + point.x)
+            .get(point.index(doc.size))
             .copied()
             .flatten()
     };
@@ -257,7 +257,7 @@ pub(super) fn board_view(
         });
     }
     for (index, color) in board.cells.iter().enumerate() {
-        let point = Point::new(index % doc.size, index / doc.size);
+        let point = Point::from_index(index, doc.size);
         if let Some(color) = color
             && let Some(number) = move_number(point)
         {

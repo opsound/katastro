@@ -139,11 +139,7 @@ impl Client {
                         while let Some(event) = engine.try_recv() {
                             match event {
                                 EngineEvent::Response(reply) => {
-                                    let mut bytes = [0; 8];
-                                    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-                                    let sample = (u64::from_ne_bytes(bytes) >> 11) as f64
-                                        / (1u64 << 53) as f64;
-                                    trainer.accept(&reply, sample)?;
+                                    trainer.accept(&reply, rand::random())?;
                                     last_response = Instant::now();
                                     dirty = true;
                                 }

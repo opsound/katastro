@@ -94,9 +94,8 @@ impl View {
                     for (index, line) in state.lines.iter().enumerate() {
                         let text = line
                             .iter()
-                            .map(|p| {
-                                p.map(|p| p.gtp(state.document.as_ref().unwrap().size))
-                                    .unwrap_or("pass".into())
+                            .map(|&p| {
+                                crate::Point::move_name(p, state.document.as_ref().unwrap().size)
                             })
                             .collect::<Vec<_>>()
                             .join(" ");

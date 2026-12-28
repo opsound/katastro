@@ -1032,3 +1032,5 @@ Nine temporary changes each failed an integration test. The tests caught requiri
 The analysis cache now uses 128-bit xxh3 keys, one table for complete results and quick library scores, and a version that replaces older caches instead of migrating them. Three tests failed before the change: an unreadable row lost a whole game's chart and blocked its own replacement, a failed open showed the previous game's evaluations beside the new position, and playing a variation after a mid-game setup edit stopped analysis with an error. New checks cover replacing an older cache without touching saved variations, and keys that stay reproducible while following the contents of the model and engine files.
 
 Tests for the retired formats were removed with them: SHA-256 keys, results stored only under a training budget, and roots without candidate moves. The routine suite passes with 271 tests.
+
+A new training test offers the opponent an immediate ko recapture as its most likely move and expects another move. It passed with the old per-candidate replay and fails when candidates are tested without the game's history.

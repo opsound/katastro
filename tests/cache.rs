@@ -310,7 +310,7 @@ fn an_unreadable_cached_result_is_recalculated_without_losing_the_rest_of_the_ch
     for damage in [
         "{\"visits\":",
         "{}",
-        r#"{"visits":1024,"winrate":7.0,"score_lead":0.0}"#,
+        r#"{"visits":1024,"winrate":7.0,"score_lead":0.0,"suggestions":[],"ownership":[],"ownership_visits":0}"#,
     ] {
         let temp = TempDir::new().unwrap();
         let source = temp.path().join("game.sgf");

@@ -472,6 +472,7 @@ pub(crate) fn sample_policy(doc: &Document, policy: &Value, sample: f64) -> Resu
         .as_array()
         .filter(|p| p.len() == doc.size * doc.size + 1)
         .ok_or("HumanSL policy is missing; use the HumanSL model with KataGo 1.15 or newer")?;
+    let is_legal = doc.legality(doc.selected)?;
     let mut legal = Vec::new();
     let mut sum = 0.0;
     for (i, weight) in policy.iter().enumerate() {
@@ -482,12 +483,8 @@ pub(crate) fn sample_policy(doc: &Document, policy: &Value, sample: f64) -> Resu
         if w <= 0.0 {
             continue;
         }
-        let point = if i == doc.size * doc.size {
-            None
-        } else {
-            Some(Point::new(i % doc.size, i / doc.size))
-        };
-        if doc.clone().append_move(point).is_ok() {
+        let point = Point::from_policy(i, doc.size);
+        if is_legal(point) {
             sum += w;
             legal.push((point, w));
         }

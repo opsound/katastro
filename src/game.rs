@@ -50,6 +50,21 @@ impl Point {
     pub fn new(x: usize, y: usize) -> Self {
         Self { x, y }
     }
+    /// Position in KataGo's row-major arrays, which start at the top left.
+    pub(crate) fn index(self, size: usize) -> usize {
+        self.y * size + self.x
+    }
+    pub(crate) fn from_index(index: usize, size: usize) -> Self {
+        Self::new(index % size, index / size)
+    }
+    /// A KataGo policy lists every intersection, then the pass.
+    pub(crate) fn from_policy(index: usize, size: usize) -> Option<Self> {
+        (index < size * size).then(|| Self::from_index(index, size))
+    }
+    /// A move's GTP name, including the pass.
+    pub(crate) fn move_name(point: Option<Self>, size: usize) -> String {
+        point.map_or_else(|| "pass".into(), |point| point.gtp(size))
+    }
     pub fn sgf(self) -> String {
         format!(
             "{}{}",
@@ -181,7 +196,7 @@ impl Document {
                 for point in points {
                     let point =
                         Point::parse(point, board.size)?.ok_or("Setup stone cannot be pass")?;
-                    board.cells[point.y * board.size + point.x] = color;
+                    board.cells[point.index(board.size)] = color;
                     setup = true;
                 }
             }
@@ -273,7 +288,7 @@ impl Document {
                 for property in ["AE", "AB", "AW"] {
                     for point in node.props.get(property).into_iter().flatten() {
                         if let Ok(Some(point)) = Point::parse(point, self.size) {
-                            labels[point.y * self.size + point.x] = None;
+                            labels[point.index(self.size)] = None;
                         }
                     }
                 }
@@ -282,7 +297,7 @@ impl Document {
                     if let Some(point) = played.point
                         && board.stone(point) == Some(played.color)
                     {
-                        labels[point.y * self.size + point.x] = Some((played.color, *number));
+                        labels[point.index(self.size)] = Some((played.color, *number));
                     }
                 }
             }
@@ -311,6 +326,17 @@ impl Document {
                 .copied()
                 .filter(move |child| Some(*child) != continuation),
         )
+    }
+    /// Test any number of moves from one position against a single replay.
+    pub(crate) fn legality(&self, node: NodeId) -> Result<impl Fn(Option<Point>) -> bool + '_> {
+        let (board, history) = self.replay(node, |_, _| {})?;
+        Ok(move |point| {
+            let color = board.next;
+            board
+                .clone()
+                .apply(Move { color, point }, &self.rules, &history)
+                .is_ok()
+        })
     }
     pub fn append_move(&mut self, point: Option<Point>) -> Result<NodeId> {
         let (mut board, history) = self.replay(self.selected, |_, _| {})?;

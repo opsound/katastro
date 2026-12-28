@@ -296,6 +296,34 @@ fn human_policy_is_sampled_proportionally_and_illegal_moves_are_filtered() {
     assert!(t.play(Some(Point::new(0, 4))).is_err());
     assert_eq!(t.snapshot().document.unwrap().to_sgf(), before);
 }
+/// The opponent cannot take back a ko at once, which only the game's history reveals.
+#[test]
+fn the_human_policy_cannot_retake_a_ko() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = fixture(temp.path(), false);
+    let ko = "SZ[9]AB[cg][df][dh]AW[dg][fg][ef][eh]PL[B]";
+    let sgf = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(&source, sgf.replace("SZ[9]", ko)).unwrap();
+    let mut t = trainer(temp.path());
+    t.begin(vec![source], "me".into(), Settings::default())
+        .unwrap();
+    settle(&mut t, false, true);
+    t.play(Some(Point::new(4, 6))).unwrap();
+    assert_eq!(t.snapshot().board.unwrap().captures, [1, 0]);
+    let q = t.next_request().unwrap().unwrap();
+    assert_eq!(q["includePolicy"], true);
+    let mut r = reply(&q, false, true);
+    let mut policy = vec![0.0; 82];
+    policy[6 * 9 + 3] = 0.9;
+    policy[8 * 9 + 8] = 0.1;
+    r["humanPolicy"] = json!(policy);
+    t.accept(&r, 0.0).unwrap();
+    let d = t.snapshot().document.unwrap();
+    assert_eq!(
+        d.nodes[d.selected].played.unwrap().point,
+        Some(Point::new(8, 8))
+    );
+}
 #[test]
 fn stale_or_partial_replies_cannot_change_the_board_and_give_up_unlocks_only_good_lines() {
     let temp = tempfile::tempdir().unwrap();

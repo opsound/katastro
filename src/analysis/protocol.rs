@@ -55,11 +55,7 @@ fn parse_suggestions(reply: &Value, size: usize) -> Result<Vec<SuggestedMove>> {
         return Ok(ranked
             .into_iter()
             .map(|(i, _)| SuggestedMove {
-                point: if i == size * size {
-                    None
-                } else {
-                    Some(Point::new(i % size, i / size))
-                },
+                point: Point::from_policy(i, size),
                 visits: 0,
                 winrate: None,
                 score_lead: None,

@@ -170,7 +170,7 @@ impl Document {
                 color.map(|color| {
                     (
                         color.code().into(),
-                        crate::Point::new(i % self.size, i / self.size).gtp(self.size),
+                        crate::Point::from_index(i, self.size).gtp(self.size),
                     )
                 })
             })
@@ -197,7 +197,7 @@ impl Document {
             .map(|m| {
                 (
                     m.color.code().into(),
-                    m.point.map(|p| p.gtp(self.size)).unwrap_or("pass".into()),
+                    crate::Point::move_name(m.point, self.size),
                 )
             })
             .collect();

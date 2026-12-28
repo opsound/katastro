@@ -101,7 +101,7 @@ impl Trainer {
             {
                 let text = points
                     .iter()
-                    .map(|p| p.map(|p| p.gtp(line.size)).unwrap_or("pass".into()))
+                    .map(|&p| Point::move_name(p, line.size))
                     .collect::<Vec<_>>()
                     .join(" ");
                 let comment = line.nodes[anchor].property("C").unwrap_or("").to_owned();
