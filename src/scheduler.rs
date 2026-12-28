@@ -1,11 +1,11 @@
 use crate::engine::AnalysisSettings;
-use crate::{Analysis, Document, EngineProfile, NodeId, Result};
+use crate::{Analysis, Document, EngineProfile, Fingerprint, NodeId, Result, analysis::Identity};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug)]
 pub struct Target {
     pub node: NodeId,
-    pub key: String,
+    pub key: Fingerprint,
 }
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -22,6 +22,8 @@ pub struct Cancellation {
 pub struct Scheduler {
     pub values: BTreeMap<NodeId, Analysis>,
     doc: Document,
+    /// Aligned with the document's nodes; none where KataGo cannot evaluate.
+    identities: Vec<Option<Identity>>,
     profile: EngineProfile,
     generation: u64,
     sequence: u64,
@@ -51,6 +53,7 @@ impl Scheduler {
             .map(|_| doc.selected);
         Self {
             values,
+            identities: doc.identities(&profile),
             doc,
             profile,
             generation,
@@ -63,32 +66,21 @@ impl Scheduler {
     }
     fn request(&mut self, nodes: &[NodeId], visits: u64, priority: i64) -> Result<Request> {
         let last = *nodes.last().ok_or("Empty analysis request")?;
-        let position = self.doc.position(last)?;
         let mut targets: BTreeMap<usize, Vec<Target>> = BTreeMap::new();
-        for node in nodes {
-            let pos = self.doc.position(*node)?;
-            let key = pos.analysis_key(&self.profile)?;
-            targets
-                .entry(pos.moves.len())
-                .or_default()
-                .push(Target { node: *node, key });
+        for &node in nodes {
+            let Identity { turn, key } = self.identities[node].ok_or("Unsupported position")?;
+            targets.entry(turn).or_default().push(Target { node, key });
         }
         self.sequence += 1;
         let id = format!("{}-{}", self.generation, self.sequence);
-        let mut query = serde_json::to_value(position)?;
-        let object = query.as_object_mut().ok_or("Invalid position")?;
-        object.insert("id".into(), json!(id));
-        object.insert("maxVisits".into(), json!(visits));
-        object.insert(
-            "analyzeTurns".into(),
-            json!(targets.keys().copied().collect::<Vec<_>>()),
-        );
-        object.insert("priority".into(), json!(priority));
-        object.insert("includeOwnership".into(), json!(visits > 1 || priority > 0));
-        object.insert("includePolicy".into(), json!(visits == 1));
-        object.insert("analysisPVLen".into(), json!(1));
+        let turns: Vec<_> = targets.keys().copied().collect();
+        let mut query = self.doc.position(last)?.query(&id, &turns, visits)?;
+        query["priority"] = json!(priority);
+        query["includeOwnership"] = json!(visits > 1 || priority > 0);
+        query["includePolicy"] = json!(visits == 1);
+        query["analysisPVLen"] = json!(1);
         if visits > 1 {
-            object.insert("reportDuringSearchEvery".into(), json!(0.2));
+            query["reportDuringSearchEvery"] = json!(0.2);
         }
         let request = Request {
             id,
@@ -107,7 +99,7 @@ impl Scheduler {
                 .get(&node)
                 .is_none_or(|v| v.ownership.is_empty());
             if (current < self.limit() || missing_ownership)
-                && !self.failed.contains(&node)
+                && !self.unavailable(node)
                 && !self.inflight.values().any(|r| {
                     r.query["includeOwnership"] == true
                         && r.targets.values().flatten().any(|t| t.node == node)
@@ -147,7 +139,7 @@ impl Scheduler {
             .mainline
             .iter()
             .copied()
-            .filter(|id| !self.values.contains_key(id) && !self.failed.contains(id))
+            .filter(|id| !self.values.contains_key(id) && !self.unavailable(*id))
             .collect();
         if !missing.is_empty() {
             let ready: Vec<_> = missing
@@ -179,7 +171,7 @@ impl Scheduler {
             .unwrap_or(self.doc.mainline.len());
         for visits in budgets(self.limit()) {
             let ready = |id: &NodeId| {
-                !self.failed.contains(id)
+                !self.unavailable(*id)
                     && !pending.contains(id)
                     && self.values.get(id).map_or(0, |v| v.visits) < visits
             };
@@ -317,6 +309,9 @@ impl Scheduler {
         }
         self.inflight.retain(|_, r| !r.targets.is_empty());
         self.interactive = Some(doc.selected);
+        if doc.nodes.len() != self.identities.len() {
+            self.identities = doc.identities(&self.profile);
+        }
         self.doc = doc;
         canceled
             .into_iter()
@@ -343,21 +338,23 @@ impl Scheduler {
         self.inflight.is_empty()
             && self.interactive.is_none()
             && (0..self.doc.nodes.len()).all(|id| {
-                self.failed.contains(&id)
+                self.unavailable(id)
                     || self
                         .values
                         .get(&id)
                         .is_some_and(|v| v.visits >= self.limit())
             })
     }
-    /// Skip unsupported positions; report whether the played line contains any.
-    pub fn unsupported(&mut self) -> bool {
-        for id in 0..self.doc.nodes.len() {
-            if self.doc.position(id).is_err() {
-                self.failed.insert(id);
-            }
-        }
-        self.doc.mainline.iter().any(|id| self.failed.contains(id))
+    /// KataGo cannot evaluate the position, or already failed to.
+    fn unavailable(&self, node: NodeId) -> bool {
+        self.identities[node].is_none() || self.failed.contains(&node)
+    }
+    /// Whether the played line contains positions that KataGo cannot evaluate.
+    pub fn unsupported(&self) -> bool {
+        self.doc
+            .mainline
+            .iter()
+            .any(|id| self.identities[*id].is_none())
     }
 }
 

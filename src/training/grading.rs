@@ -88,10 +88,7 @@ impl Trainer {
         ] {
             for (before, after) in own_moves(doc, start, end, p.color)? {
                 for node in [before, after] {
-                    if !self
-                        .memo
-                        .contains_key(&self.keys(doc, node, GRADE_VISITS)?.0)
-                    {
+                    if self.evaluated(doc, node)?.is_none() {
                         return Ok(false);
                     }
                 }
@@ -142,8 +139,8 @@ impl Trainer {
         let mut loss = MoveLoss::default();
         let mut major = false;
         for (before, after) in own_moves(doc, start, end, color)? {
-            let a = score(self.value(doc, before, GRADE_VISITS)?, color);
-            let b = score(self.value(doc, after, GRADE_VISITS)?, color);
+            let a = score(self.value(doc, before)?, color);
+            let b = score(self.value(doc, after)?, color);
             let score = (a - b).max(0.0);
             loss.score += score;
             major |= score >= MAJOR_LOSS;
@@ -168,7 +165,7 @@ impl Trainer {
             .enumerate()
             .filter(|(i, node)| *i == 0 || doc.nodes[**node].played.is_some())
         {
-            let Some(value) = self.memo.get(&self.keys(doc, *node, GRADE_VISITS)?.0) else {
+            let Some(value) = self.evaluated(doc, *node)? else {
                 break;
             };
             values.push(Evaluation {

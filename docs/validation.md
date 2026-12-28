@@ -220,11 +220,7 @@ The benchmark uses the real background worker, local Metal KataGo 1.18.2, the sa
 
 Across all six observations, median readiness fell from 22.550 s to 0.380 s. Earlier maps used roughly 4,100 visits; the fast displayed maps used 35–38 visits and are explicitly provisional. Every measured snapshot retained the original 4,096-visit chart or a deeper result. These are warm local worker measurements, not an accuracy equivalence claim or a guarantee including cold model startup. The original SGFs and production databases were read-only; imports, selections, cache writes, and analysis ran in temporary storage.
 
-Reproduce the new measurement with a read-only legacy cache containing analyzed positions without ownership:
-
-```sh
-KATASTRO_TEST_ENGINE=/opt/homebrew/bin/katago KATASTRO_TEST_MODEL="$HOME/katrain/katrain/models/b10c384h6nbttflrs.bin.gz" KATASTRO_SGF_DIR="$HOME/Downloads" KATASTRO_LEGACY_CACHE="$PWD/local/group-latency-fixtures/analysis.sqlite" cargo test --release --test group_strength_latency -- --ignored --nocapture
-```
+The benchmark read the cache format of that time, which later versions replace, so it was removed with it.
 
 Both explicit real-engine tests passed: one-visit requests returned board-sized bounded ownership maps, and three positions refined through 1/8/64/256 visits with exact deepest cache round trips. Final candidate counts were 25, 11, and 18; protocol checks ran in 5.43 seconds after compilation. Native dialog handling is unchanged; prior dialog evidence remains documented above.
 
@@ -1030,3 +1026,9 @@ The service tests reproduce the old error with valid SGF rows under translated h
 Six integration tests failed before the fix. The fixtures also cover an explicit sign-in page, English and Japanese maintenance notices, and a maintenance message present only in a script. A persistent failure reports the page number and SGF-link count. The next scheduled check recovers when the fixture resumes serving records. Run these checks with `cargo test --test pandanet --test pandanet_background --test archive_transport --test pandanet_ui`.
 
 Nine temporary changes each failed an integration test. The tests caught requiring a known header on a populated page, rejecting a recognized Japanese empty list, accepting an empty list with an unread record, reusing stale cookies, skipping recovery after an expired key, skipping the retry on an unknown page, hiding the SGF-link count, missing a maintenance notice, and treating script text as a notice. All 20 Pandanet service tests passed again after restoration.
+
+## Disposable analysis cache with chained keys
+
+The analysis cache now uses 128-bit xxh3 keys, one table for complete results and quick library scores, and a version that replaces older caches instead of migrating them. Three tests failed before the change: an unreadable row lost a whole game's chart and blocked its own replacement, a failed open showed the previous game's evaluations beside the new position, and playing a variation after a mid-game setup edit stopped analysis with an error. New checks cover replacing an older cache without touching saved variations, and keys that stay reproducible while following the contents of the model and engine files.
+
+Tests for the retired formats were removed with them: SHA-256 keys, results stored only under a training budget, and roots without candidate moves. The routine suite passes with 271 tests.

@@ -28,6 +28,7 @@ scraper = "0.24"
 zeroize = "1"
 time = { version = "0.3.55", features = ["local-offset", "macros", "parsing", "serde-human-readable"] }
 egui_extras = { version = "=0.36.2", default-features = false, optional = true }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }

@@ -59,7 +59,7 @@ fn analysis(visits: u64, readings: &[(&str, f64)]) -> Analysis {
         let point = Point::from_gtp(gtp, 9).unwrap().unwrap();
         ownership[point.y * 9 + point.x] = *value;
     }
-    serde_json::from_value(serde_json::json!({"visits":visits,"score_lead":2.5,"winrate":0.6,"suggestions":[],"ownership":ownership})).unwrap()
+    serde_json::from_value(serde_json::json!({"visits":visits,"score_lead":2.5,"winrate":0.6,"suggestions":[],"ownership":ownership,"ownership_visits":visits})).unwrap()
 }
 fn is_color(color: Color32, hue: &str) -> bool {
     let [r, g, b, a] = color.to_srgba_unmultiplied();
@@ -380,8 +380,11 @@ fn missing_ownership_is_pending_instead_of_inventing_weak_groups() {
     let mut state = state(temp.path());
     state.snapshot.values.insert(
         0,
-        serde_json::from_value(serde_json::json!({"visits":1024,"score_lead":2.5,"winrate":0.6}))
-            .unwrap(),
+        Analysis {
+            ownership: vec![],
+            ownership_visits: 0,
+            ..analysis(1024, &[])
+        },
     );
     let mut h = Harness::builder()
         .with_size(egui::vec2(900.0, 680.0))

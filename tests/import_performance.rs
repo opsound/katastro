@@ -110,9 +110,9 @@ fn cached_library_measurements() {
     games.truncate(SAMPLE);
     assert!(!games.is_empty());
     let profile = EngineProfile {
-        model_sha256: "model".into(),
-        engine_sha256: "engine".into(),
-        settings_digest: "settings".into(),
+        model: "model".into(),
+        engine: "engine".into(),
+        settings: "settings".into(),
     };
     let value = Analysis {
         visits: 64,

@@ -1,6 +1,10 @@
 //! Budgeted evaluation caching and request priority.
 use super::*;
-use crate::analysis::Position;
+/// Grading compares equal effort, so its results have their own cache entries
+/// beside each position's deepest one.
+fn grading_key(position: Fingerprint) -> Fingerprint {
+    position.then(&GRADE_VISITS.to_le_bytes())
+}
 impl Trainer {
     pub fn next_request(&mut self) -> Result<Option<Value>> {
         // Grade readiness changes on commands/replies, not each worker poll.
@@ -19,141 +23,73 @@ impl Trainer {
         }))
     }
     pub(super) fn query(&mut self, doc: &Document, node: usize, visits: u64) -> Result<Value> {
-        self.position_query(&doc.position(node)?, visits)
-    }
-    fn position_query(&mut self, position: &Position, visits: u64) -> Result<Value> {
-        let mut q = serde_json::to_value(position)?;
         self.sequence += 1;
-        q["id"] = json!(format!("training-{}-{}", self.instance, self.sequence));
-        q["maxVisits"] = json!(visits);
-        q["analyzeTurns"] = json!([q["moves"].as_array().unwrap().len()]);
-        Ok(q)
+        let id = format!("training-{}-{}", self.instance, self.sequence);
+        let position = doc.position(node)?;
+        position.query(&id, &[position.moves.len()], visits)
     }
-    pub(super) fn keys(
-        &self,
-        doc: &Document,
-        node: usize,
-        visits: u64,
-    ) -> Result<(String, String)> {
-        self.position_keys(&doc.position(node)?, visits)
-    }
-    fn position_keys(&self, position: &Position, visits: u64) -> Result<(String, String)> {
-        let position = position.analysis_key(&self.profile)?;
-        Ok((
-            digest(&serde_json::to_vec(&("training-v1", &position, visits))?),
-            position,
-        ))
-    }
-    pub(super) fn need(
-        &mut self,
-        doc: &Document,
-        node: usize,
-        visits: u64,
-        reuse_deeper: bool,
-    ) -> Result<()> {
-        self.need_position(&doc.position(node)?, visits, reuse_deeper)
-    }
-
-    pub(super) fn need_preview(&mut self, request: &Position) -> Result<()> {
-        let (screen_key, position) = self.position_keys(request, SCREEN_VISITS)?;
-        if self.review.library_score(&position)?.is_some()
-            || self
-                .queue
-                .iter()
-                .any(|job| matches!(&job.kind, Kind::LibraryPreview(key) if *key == position))
-        {
-            return Ok(());
+    /// Request a score for each supported position of the recorded line that lacks one.
+    pub(super) fn need_scores(&mut self, doc: &Document, visits: u64) -> Result<()> {
+        let identities = doc.identities(&self.profile);
+        let mut previous = None;
+        for &node in &doc.mainline {
+            // KataGo can still evaluate the prefix before mid-game setup edits.
+            let Some(position) = identities[node].map(|identity| identity.key) else {
+                break;
+            };
+            // Nodes without a move repeat the previous position.
+            let repeated = previous.replace(position) == Some(position);
+            let scored = self.review.library_score(&position)?;
+            if !repeated && scored.is_none_or(|(_, depth)| depth < visits) {
+                let query = self.query(doc, node, visits)?;
+                self.queue.push_back(Job {
+                    query,
+                    kind: Kind::Score { position, visits },
+                });
+            }
         }
-        // An older training cache can contain the 64-visit result under its budget key alone.
-        if let Some(existing) = self.review.analysis(&screen_key, SCREEN_VISITS)? {
-            return self.review.store_analysis(&position, &existing);
-        }
-        let query = self.position_query(request, LIBRARY_PREVIEW_VISITS)?;
-        self.queue.push_back(Job {
-            query,
-            kind: Kind::LibraryPreview(position),
-        });
         Ok(())
     }
-    pub(super) fn need_position(
-        &mut self,
-        request: &Position,
-        visits: u64,
-        reuse_deeper: bool,
-    ) -> Result<()> {
-        let (key, position) = self.position_keys(request, visits)?;
+    /// Request an evaluation at the grading budget. Discovery can reuse deeper results.
+    pub(super) fn need(&mut self, doc: &Document, node: usize, reuse_deeper: bool) -> Result<()> {
+        let position = doc.identity(node, &self.profile)?.key;
+        let key = grading_key(position);
         if self.memo.contains_key(&key)
             || self
                 .queue
                 .iter()
                 .chain(self.pending.values())
-                .any(|j| matches!(&j.kind, Kind::Evaluation {key:k,..} if *k == key))
+                .any(|job| job.evaluates(key))
         {
             return Ok(());
         }
         let ordered = if reuse_deeper {
-            [&position, &key]
+            [position, key]
         } else {
-            [&key, &position]
+            [key, position]
         };
-        for &cached_key in &ordered {
-            if let Some(value) = self.review.analysis(cached_key, visits)? {
-                if reuse_deeper
-                    || cached_key == &key
-                    || visits == SCREEN_VISITS
-                    || value.visits == visits
-                {
-                    // The review key was missing or too shallow. Restore it from the
-                    // compatible training entry so library statistics can use it too.
-                    if reuse_deeper && cached_key == &key {
-                        self.review.store_analysis(&position, &value)?;
-                    }
-                    self.memo.insert(key, value);
-                    return Ok(());
-                }
-                break;
+        for cached in ordered {
+            if let Some(value) = self.review.analysis(&cached, GRADE_VISITS)?
+                && (reuse_deeper || cached == key || value.visits == GRADE_VISITS)
+            {
+                self.memo.insert(key, value);
+                return Ok(());
             }
         }
-        let query = self.position_query(request, visits)?;
+        let query = self.query(doc, node, GRADE_VISITS)?;
         self.queue.push_back(Job {
             query,
-            kind: Kind::Evaluation {
-                key,
-                position,
-                visits,
-            },
+            kind: Kind::Evaluation { key, position },
         });
         Ok(())
     }
-    pub(super) fn need_candidate(&mut self, doc: &Document, index: usize) -> Result<()> {
-        let node = doc.mainline[index];
-        self.need(doc, node, GRADE_VISITS, self.preparing)?;
-        let (key, position) = self.keys(doc, node, GRADE_VISITS)?;
-        if self
-            .memo
-            .get(&key)
-            .is_some_and(|a| !a.suggestions.iter().any(|m| m.visits > 0))
-        {
-            if let Some(cached) = self.review.analysis(&key, GRADE_VISITS)?
-                && cached.suggestions.iter().any(|m| m.visits > 0)
-            {
-                // A deeper legacy root may lack moves; reuse metadata without
-                // replacing that root's deeper score or redoing the bounded search.
-                self.memo.get_mut(&key).unwrap().suggestions = cached.suggestions;
-            } else if !self.refresh {
-                self.memo.remove(&key);
-                let query = self.query(doc, node, GRADE_VISITS)?;
-                self.queue.push_back(Job {
-                    query,
-                    kind: Kind::Evaluation {
-                        key,
-                        position,
-                        visits: GRADE_VISITS,
-                    },
-                });
-            }
-        }
-        self.need(doc, doc.mainline[index + 1], GRADE_VISITS, self.preparing)
+    pub(super) fn evaluated(&self, doc: &Document, node: usize) -> Result<Option<&Analysis>> {
+        let position = doc.identity(node, &self.profile)?.key;
+        Ok(self.memo.get(&grading_key(position)))
+    }
+    pub(super) fn value(&self, doc: &Document, node: usize) -> Result<&Analysis> {
+        self.evaluated(doc, node)?
+            .ok_or_else(|| "Training evaluation is incomplete".into())
     }
     pub(super) fn prefetch_recorded(
         &mut self,
@@ -163,7 +99,7 @@ impl Trainer {
     ) -> Result<()> {
         let end = horizon(doc, index, plies).unwrap_or(*doc.mainline.last().unwrap());
         for &node in doc.mainline.iter().skip(index) {
-            self.need(doc, node, GRADE_VISITS, false)?;
+            self.need(doc, node, false)?;
             if node == end {
                 break;
             }
@@ -171,22 +107,13 @@ impl Trainer {
         Ok(())
     }
     pub(super) fn need_attempt(&mut self, doc: &Document) -> Result<()> {
-        self.need(doc, doc.selected, GRADE_VISITS, false)?;
-        let (key, _) = self.keys(doc, doc.selected, GRADE_VISITS)?;
+        self.need(doc, doc.selected, false)?;
+        let key = grading_key(doc.identity(doc.selected, &self.profile)?.key);
         // Newly played moves take priority over queued recorded-line prefetch.
-        if let Some(index) = self
-            .queue
-            .iter()
-            .position(|j| matches!(&j.kind, Kind::Evaluation {key:k,..} if *k == key))
-        {
+        if let Some(index) = self.queue.iter().position(|job| job.evaluates(key)) {
             let job = self.queue.remove(index).unwrap();
             self.queue.push_front(job);
         }
         Ok(())
-    }
-    pub(super) fn value(&self, doc: &Document, node: usize, visits: u64) -> Result<&Analysis> {
-        self.memo
-            .get(&self.keys(doc, node, visits)?.0)
-            .ok_or_else(|| "Training evaluation is incomplete".into())
     }
 }

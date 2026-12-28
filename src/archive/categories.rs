@@ -163,11 +163,10 @@ pub fn evidence(
     // One read transaction keeps the starting score and the rest of the recorded
     // line consistent when a worker refines positions during the scan.
     let _transaction = review.cache.unchecked_transaction()?;
-    let score = |node| {
-        let Ok(position) = doc.position(node) else {
-            return Ok(None);
-        };
-        review.library_score(&position.analysis_key(profile)?)
+    let identities = doc.identities(profile);
+    let score = |node: usize| match identities[node] {
+        Some(identity) => review.library_score(&identity.key),
+        None => Ok(None),
     };
     let Some((start, start_visits)) = score(doc.mainline[0])? else {
         return Ok(Evidence::Unscored { player: owner, won });

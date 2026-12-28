@@ -5,11 +5,10 @@ use rusqlite::OptionalExtension;
 
 pub(super) struct Game {
     doc: Document,
-    candidates: VecDeque<usize>,
-    screened: bool,
-    key: String,
+    /// Coarse point losses awaiting confirmation, once the recorded line has scores.
+    losses: Option<VecDeque<usize>>,
+    key: Fingerprint,
     entry: Entry,
-    deferred: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -21,20 +20,18 @@ pub(super) struct Candidate {
 pub(super) struct Entry {
     pub candidates: Vec<Candidate>,
     pub complete: bool,
-    pub pending_completions: bool,
 }
 impl Entry {
-    pub fn key(doc: &Document, account: &str, profile: &EngineProfile) -> Result<String> {
-        Ok(digest(&serde_json::to_vec(&(
-            "training-candidates-score-v3",
+    pub fn key(doc: &Document, account: &str, profile: &EngineProfile) -> Result<Fingerprint> {
+        Fingerprint::of(&(
             doc.source_identity()?,
             &doc.mainline,
             account.to_lowercase(),
             player_color(doc, account),
             profile,
-        ))?))
+        ))
     }
-    pub fn load(db: &Connection, key: &str) -> Result<Self> {
+    pub fn load(db: &Connection, key: &Fingerprint) -> Result<Self> {
         let value: Option<String> = db
             .query_row(
                 "SELECT result FROM training_games WHERE key=?1",
@@ -42,12 +39,12 @@ impl Entry {
                 |r| r.get(0),
             )
             .optional()?;
+        // This index can be rebuilt, so an unreadable entry starts over.
         Ok(value
-            .map(|v| serde_json::from_str(&v))
-            .transpose()?
+            .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_default())
     }
-    pub fn save(&self, db: &Connection, key: &str) -> Result<()> {
+    pub fn save(&self, db: &Connection, key: &Fingerprint) -> Result<()> {
         db.execute("INSERT INTO training_games(key,result) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET result=excluded.result", params![key,serde_json::to_string(self)?])?;
         Ok(())
     }
@@ -74,17 +71,7 @@ impl Trainer {
         };
         self.state.phase = Phase::Screening;
         self.state.status = format!("Screening library games · {visits} visits per position");
-        for &node in &doc.mainline {
-            // KataGo can still evaluate the prefix before mid-game setup edits.
-            let Ok(position) = doc.position(node) else {
-                break;
-            };
-            if visits == LIBRARY_PREVIEW_VISITS {
-                self.need_preview(&position)?;
-            } else {
-                self.need_position(&position, visits, true)?;
-            }
-        }
+        self.need_scores(&doc, visits)?;
         self.advance()
     }
 
@@ -125,11 +112,8 @@ impl Trainer {
             let Some(doc) = self.read_game(&path) else {
                 continue;
             };
-            let key = catalog::Entry::key(&doc, &self.account, &self.profile)?;
-            let entry = catalog::Entry::load(&self.review.cache, &key)?;
-            if entry.pending_completions {
-                continue;
-            }
+            let key = Entry::key(&doc, &self.account, &self.profile)?;
+            let entry = Entry::load(&self.review.cache, &key)?;
             for candidate in entry.candidates {
                 if self.eligible(&doc, &candidate)? {
                     return self.start_problem(doc, candidate);
@@ -139,122 +123,117 @@ impl Trainer {
         self.advance()
     }
     pub(super) fn search_next(&mut self) -> Result<()> {
-        if self.game.is_none() {
-            let Some(path) = self.games.pop_front() else {
-                self.state.phase = Phase::Idle;
-                self.state.status = if self.preparing {
-                    format!(
-                        "Training discovery complete · {} games checked",
-                        self.scanned
-                    )
-                } else {
-                    format!(
-                        "No more qualifying positions in {} games ({} unreadable, unsupported, or for another player). Try more recent games or a shorter attempt.",
-                        self.scanned, self.skipped
-                    )
-                };
-                return Ok(());
-            };
-            self.scanned += 1;
-            self.state.status = format!(
-                "Finding point losses · game {} · {GRADE_VISITS}-visit confirmation",
-                self.scanned
-            );
-            let Some(doc) = self.read_game(&path) else {
-                self.skipped += 1;
-                return Ok(());
-            };
-            let key = catalog::Entry::key(&doc, &self.account, &self.profile)?;
-            let entry = if self.refresh {
-                catalog::Entry::default()
-            } else {
-                catalog::Entry::load(&self.review.cache, &key)?
-            };
-            if entry.complete {
-                self.warm_recorded(&doc, &entry)?;
-                return Ok(());
-            }
-            entry.save(&self.review.cache, &key)?;
-            for &node in &doc.mainline {
-                self.need(&doc, node, SCREEN_VISITS, self.preparing)?;
-            }
-            self.game = Some(Game {
-                doc,
-                candidates: VecDeque::new(),
-                screened: false,
-                key,
-                entry,
-                deferred: false,
-            });
-            return Ok(());
-        }
-        let doc = self.game.as_ref().unwrap().doc.clone();
-        let color = player_color(&doc, &self.account).unwrap();
+        let Some(mut game) = self.game.take() else {
+            return self.open_next_game();
+        };
         if let Some(index) = self.confirming.take()
-            && self
-                .qualifying_loss(&doc, index, color, GRADE_VISITS, MAJOR_LOSS)?
-                .is_some()
+            && self.confirmed_loss(&game.doc, index)? >= MAJOR_LOSS
+            && let Some(candidate) = self.candidate(&game.doc, index)?
         {
-            if let Some(candidate) = self.candidate(&doc, index)? {
-                // Backfill grouping for legacy attempts without changing their grades.
-                self.review.reviews.execute(
-                    "UPDATE training_attempts SET group_key=?1 WHERE problem=?2 AND group_key IS NULL",
-                    params![candidate.group, self.problem_key(&doc, index)?],
-                )?;
-                let game = self.game.as_mut().unwrap();
-                if !game.entry.candidates.iter().any(|c| c.index == index) {
-                    game.entry.candidates.push(candidate.clone());
-                }
-                game.entry.save(&self.review.cache, &game.key)?;
-                if !self.preparing && self.eligible(&doc, &candidate)? {
-                    self.start_problem(doc, candidate)?;
-                    return Ok(());
-                }
-            } else if self.refresh {
-                // Completed-review indexing never starts engine work. Idle/foreground
-                // discovery will backfill older root-only analysis when needed.
-                let completed = self.completed(&self.problem_key(&doc, index)?, "")?;
-                let game = self.game.as_mut().unwrap();
-                game.deferred = true;
-                game.entry.pending_completions |= completed;
-            } else {
-                return Err("KataGo returned no searched move for this training position".into());
-            }
-        }
-        if !self.game.as_ref().unwrap().screened {
-            // Coarse estimates get a wider net; confirmation requires five points.
-            let legacy: HashSet<String> = self.review.reviews.prepare(
-                "SELECT problem FROM training_attempts WHERE group_key IS NULL AND outcome IN ('passed','given-up')",
-            )?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-            let mut candidates = Vec::new();
-            for index in 0..doc.mainline.len().saturating_sub(1) {
-                if horizon(&doc, index, 2).is_some()
-                    && let Some(loss) =
-                        self.qualifying_loss(&doc, index, color, SCREEN_VISITS, 3.0)?
-                {
-                    let completed =
-                        !legacy.is_empty() && legacy.contains(&self.problem_key(&doc, index)?);
-                    candidates.push((index, loss, completed));
-                }
-            }
-            // Map old completions first, even if another occurrence has a larger loss.
-            candidates.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.total_cmp(&a.1)));
-            let game = self.game.as_mut().unwrap();
-            game.candidates = candidates.into_iter().map(|(i, _, _)| i).collect();
-            game.screened = true;
-        }
-        if let Some(index) = self.game.as_mut().unwrap().candidates.pop_front() {
-            self.confirming = Some(index);
-            self.need_candidate(&doc, index)?;
-        } else {
-            let mut game = self.game.take().unwrap();
-            game.entry.complete = !game.deferred;
-            game.entry.pending_completions &= game.deferred;
+            game.entry.candidates.push(candidate.clone());
             game.entry.save(&self.review.cache, &game.key)?;
-            self.warm_recorded(&doc, &game.entry)?;
+            if !self.preparing && self.eligible(&game.doc, &candidate)? {
+                return self.start_problem(game.doc, candidate);
+            }
         }
-
+        if game.losses.is_none() {
+            game.losses = Some(self.screened_losses(&game.doc)?);
+        }
+        if let Some(index) = game.losses.as_mut().and_then(VecDeque::pop_front) {
+            self.confirming = Some(index);
+            for &node in &game.doc.mainline[index..=index + 1] {
+                self.need(&game.doc, node, self.preparing)?;
+            }
+            self.game = Some(game);
+        } else {
+            game.entry.complete = true;
+            game.entry.save(&self.review.cache, &game.key)?;
+            self.warm_recorded(&game.doc, &game.entry)?;
+        }
         Ok(())
+    }
+    fn open_next_game(&mut self) -> Result<()> {
+        let Some(path) = self.games.pop_front() else {
+            self.state.phase = Phase::Idle;
+            self.state.status = if self.preparing {
+                format!(
+                    "Training discovery complete · {} games checked",
+                    self.scanned
+                )
+            } else {
+                format!(
+                    "No more qualifying positions in {} games ({} unreadable, unsupported, or for another player). Try more recent games or a shorter attempt.",
+                    self.scanned, self.skipped
+                )
+            };
+            return Ok(());
+        };
+        self.scanned += 1;
+        self.state.status = format!(
+            "Finding point losses · game {} · {GRADE_VISITS}-visit confirmation",
+            self.scanned
+        );
+        let Some(doc) = self.read_game(&path) else {
+            self.skipped += 1;
+            return Ok(());
+        };
+        let key = Entry::key(&doc, &self.account, &self.profile)?;
+        let entry = if self.refresh {
+            Entry::default()
+        } else {
+            Entry::load(&self.review.cache, &key)?
+        };
+        if entry.complete {
+            return self.warm_recorded(&doc, &entry);
+        }
+        // An interrupted refresh must not leave the previous index marked complete.
+        let entry = Entry::default();
+        entry.save(&self.review.cache, &key)?;
+        self.need_scores(&doc, SCREEN_VISITS)?;
+        self.game = Some(Game {
+            doc,
+            losses: None,
+            key,
+            entry,
+        });
+        Ok(())
+    }
+    /// The player's recorded moves that may lose enough points, largest loss first.
+    fn screened_losses(&self, doc: &Document) -> Result<VecDeque<usize>> {
+        let color = player_color(doc, &self.account).ok_or("Unknown player")?;
+        let identities = doc.identities(&self.profile);
+        let turns = doc.mainline_turns()?;
+        let scores = doc
+            .mainline
+            .iter()
+            .map(|&node| {
+                let position = identities[node].ok_or("Unsupported position")?.key;
+                let (score, _) = self
+                    .review
+                    .library_score(&position)?
+                    .ok_or("Training evaluation is incomplete")?;
+                Ok(color.perspective(score))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut losses: Vec<_> = scores
+            .windows(2)
+            .enumerate()
+            .map(|(index, pair)| (index, pair[0] - pair[1]))
+            .filter(|&(index, loss)| {
+                let played = doc.nodes[doc.mainline[index + 1]].played;
+                loss >= SCREEN_LOSS
+                    && turns[index] == color
+                    && played.is_some_and(|m| m.color == color)
+                    && horizon(doc, index, 2).is_some()
+            })
+            .collect();
+        losses.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Ok(losses.into_iter().map(|(index, _)| index).collect())
+    }
+    fn confirmed_loss(&self, doc: &Document, index: usize) -> Result<f64> {
+        let color = player_color(doc, &self.account).ok_or("Unknown player")?;
+        let before = score(self.value(doc, doc.mainline[index])?, color);
+        Ok(before - score(self.value(doc, doc.mainline[index + 1])?, color))
     }
     fn warm_recorded(&mut self, doc: &Document, entry: &Entry) -> Result<()> {
         if self.preparing && !self.refresh {
@@ -277,26 +256,6 @@ impl Trainer {
         }
         Ok(())
     }
-    fn qualifying_loss(
-        &self,
-        doc: &Document,
-        index: usize,
-        color: Color,
-        visits: u64,
-        threshold: f64,
-    ) -> Result<Option<f64>> {
-        if doc.nodes[doc.mainline[index + 1]]
-            .played
-            .is_none_or(|m| m.color != color)
-            || doc.board(doc.mainline[index])?.next != color
-        {
-            return Ok(None);
-        }
-        let a = score(self.value(doc, doc.mainline[index], visits)?, color);
-        let b = score(self.value(doc, doc.mainline[index + 1], visits)?, color);
-        let loss = a - b;
-        Ok((loss >= threshold).then_some(loss))
-    }
     pub(super) fn problem_key(&self, doc: &Document, index: usize) -> Result<String> {
         Ok(digest(&serde_json::to_vec(&(
             POLICY,
@@ -310,7 +269,7 @@ impl Trainer {
         Ok(self.review.reviews.query_row("SELECT EXISTS(SELECT 1 FROM training_attempts WHERE (problem=?1 OR group_key=?2) AND outcome IN ('passed','given-up'))",[key, group],|r|r.get(0))?)
     }
     fn candidate(&self, doc: &Document, index: usize) -> Result<Option<Candidate>> {
-        let value = self.value(doc, doc.mainline[index], GRADE_VISITS)?;
+        let value = self.value(doc, doc.mainline[index])?;
         let Some(best) = value.suggestions.iter().find(|m| m.visits > 0) else {
             return Ok(None);
         };

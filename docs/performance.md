@@ -61,3 +61,19 @@ On Apple Silicon, replacing software SHA-256 with the accelerated implementation
 | 199 | 112.88 ms | 24.52 ms |
 | 217 | 113.41 ms | 25.23 ms |
 | 229 | 113.17 ms | 25.67 ms |
+
+## Repeated work over a cached library
+
+Position keys used to hash the complete move history of every position, so the cost of a game grew with the square of its length. Chained keys identify every position in one walk, and library scores are read from a column instead of from stored JSON. The benchmark fills a temporary cache with 64-visit scores for 100 local games (19,487 positions) and reports medians of five passes, per game. The stored results are minimal, so reopening real reviews also pays for decoding candidates and ownership.
+
+| Work per game | Before | After (two runs) |
+| --- | ---: | ---: |
+| Games statistics | 2.63 ms | 0.59, 0.64 ms |
+| Reading a review's cached chart | 2.32 ms | 0.33, 0.36 ms |
+| Planning the first engine request | 3.50 ms | 0.09, 0.09 ms |
+| Background library pass | 25.03 ms | 2.93, 3.09 ms |
+
+```sh
+KATASTRO_SGF_DIR=/absolute/path/to/games \
+cargo test --release --test import_performance cached_library -- --ignored --nocapture
+```

@@ -241,6 +241,13 @@ impl Document {
         }
         Ok(())
     }
+    /// The player to move at each position of the recorded line.
+    pub(crate) fn mainline_turns(&self) -> Result<Vec<Color>> {
+        let mut turns = Vec::with_capacity(self.mainline.len());
+        let last = *self.mainline.last().ok_or("Empty game")?;
+        self.replay(last, |_, board| turns.push(board.next))?;
+        Ok(turns)
+    }
     pub fn board(&self, node: NodeId) -> Result<Board> {
         Ok(self.replay(node, |_, _| {})?.0)
     }

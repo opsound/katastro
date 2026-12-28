@@ -158,11 +158,7 @@ impl Worker {
         } else {
             config
         };
-        let stats = match review.setting::<crate::archive::StatisticsSettings>("game_statistics") {
-            Ok(settings) => settings,
-            Err(error) if error.is::<serde_json::Error>() => None,
-            Err(error) => return Err(error),
-        };
+        let stats = review.setting::<crate::archive::StatisticsSettings>("game_statistics")?;
         let state = Snapshot {
             sound_muted: review.setting("sound_muted")?.unwrap_or(false),
             game_statistics: Some(stats.filter(|s| s.is_valid()).unwrap_or_default()),
@@ -274,7 +270,7 @@ impl Worker {
         self.review.save_profile(&profile)?;
         self.values_profile = Some(profile.clone());
         self.generation += 1;
-        let mut scheduler = Scheduler::new(self.generation, doc, profile, values)
+        let scheduler = Scheduler::new(self.generation, doc, profile, values)
             .with_settings(&self.state.config.analysis)?;
         self.unsupported_mainline = scheduler.unsupported();
         // The scheduler owns the live results until pause moves them back.
@@ -317,12 +313,11 @@ impl Worker {
                 self.discovery.opened();
                 self.state.training_indexed = false;
                 self.generation += 1;
+                self.state.values.clear();
                 self.values_profile = self.review.last_profile()?;
-                self.state.values = if let Some(profile) = &self.values_profile {
-                    self.review.cached_analysis(profile)?
-                } else {
-                    BTreeMap::new()
-                };
+                if let Some(profile) = &self.values_profile {
+                    self.state.values = self.review.cached_analysis(profile)?;
+                }
                 self.state.analysis_target = None;
                 self.state.status = "Review ready · saved variations restored".into();
             }

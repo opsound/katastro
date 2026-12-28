@@ -3,9 +3,9 @@ use serde_json::json;
 use std::collections::BTreeMap;
 fn profile() -> EngineProfile {
     EngineProfile {
-        model_sha256: "a".into(),
-        engine_sha256: "b".into(),
-        settings_digest: "c".into(),
+        model: "a".into(),
+        engine: "b".into(),
+        settings: "c".into(),
     }
 }
 fn doc() -> Document {
@@ -74,7 +74,7 @@ fn cheap_coverage_arrives_out_of_order_before_deep_work_and_survives_reopen() {
     assert_eq!(
         from_cache.next_request().unwrap().unwrap().visits,
         64,
-        "reopen reuses the chart while backfilling legacy ownership with a small request"
+        "reopen reuses the chart while filling in missing ownership with a small request"
     );
 }
 #[test]
@@ -493,8 +493,14 @@ fn missing_group_map_gets_a_bounded_selected_request_and_does_not_downgrade_deep
     let mut review = Review::new(&temp.path().join("reviews"), &temp.path().join("cache")).unwrap();
     review.import(&source).unwrap();
     review.select(1).unwrap();
-    let deep: Analysis =
-        serde_json::from_value(json!({"visits":16384,"winrate":0.73,"score_lead":7.25})).unwrap();
+    let deep = Analysis {
+        visits: 16384,
+        winrate: 0.73,
+        score_lead: 7.25,
+        suggestions: vec![],
+        ownership: vec![],
+        ownership_visits: 0,
+    };
     let key = review.analysis_key(1, &profile()).unwrap();
     review.store_analysis(&key, &deep).unwrap();
     let mut scheduler = Scheduler::new(

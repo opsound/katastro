@@ -37,9 +37,9 @@ impl Fixture {
         ).unwrap();
         let game = archive().snapshot().games.pop().unwrap();
         let profile = EngineProfile {
-            model_sha256: "model".into(),
-            engine_sha256: "engine".into(),
-            settings_digest: "settings".into(),
+            model: "model".into(),
+            engine: "engine".into(),
+            settings: "settings".into(),
         };
         Self {
             root,
@@ -165,7 +165,7 @@ fn only_compatible_recorded_scores_count_and_deeper_scores_can_reclassify() {
     f.score(1, 31.0, 64);
     f.score(3, -10.0, 64); // the winner gained ground instead
     let different_model = EngineProfile {
-        model_sha256: "other-model".into(),
+        model: "other-model".into(),
         ..f.profile.clone()
     };
     assert_eq!(

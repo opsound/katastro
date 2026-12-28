@@ -44,14 +44,9 @@ fn same_file(source: &Path, target: &Path) -> bool {
 impl Review {
     pub fn new(reviews: &Path, cache: &Path) -> Result<Self> {
         let reviews = connection(reviews)?;
-        let cache = connection(cache)?;
+        let mut cache = connection(cache)?;
         reviews.execute_batch("CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, document TEXT NOT NULL); CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); PRAGMA user_version=1;")?;
-        cache.execute_batch("CREATE TABLE IF NOT EXISTS analysis (key TEXT PRIMARY KEY, visits INTEGER NOT NULL, result TEXT NOT NULL); CREATE TABLE IF NOT EXISTS training_games (key TEXT PRIMARY KEY, result TEXT NOT NULL); PRAGMA user_version=1;")?;
-        cache.execute_batch("CREATE TABLE IF NOT EXISTS library_previews (key TEXT PRIMARY KEY, visits INTEGER NOT NULL, score_lead REAL NOT NULL) WITHOUT ROWID;")?;
-        cache.execute(
-            "DELETE FROM analysis WHERE visits < ?1",
-            [crate::analysis::MIN_CACHE_VISITS as i64],
-        )?;
+        cache::prepare(&mut cache)?;
         Ok(Self {
             reviews,
             cache,
@@ -71,9 +66,8 @@ impl Review {
                 row.get(0)
             })
             .optional()?;
-        value
-            .map(|v| serde_json::from_str(&v).map_err(Into::into))
-            .transpose()
+        // An unreadable preference falls back to its default instead of blocking the app.
+        Ok(value.and_then(|v| serde_json::from_str(&v).ok()))
     }
     pub fn import(&mut self, path: &Path) -> Result<()> {
         let (imported, source_komi) = Document::parse_with_source_komi(&fs::read(path)?)?;

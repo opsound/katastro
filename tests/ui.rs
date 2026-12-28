@@ -1726,9 +1726,9 @@ fn placing_a_stone_does_not_flood_the_board_when_full_policy_results_arrive() {
         "the parent overlay leaked into the new position"
     );
     let profile = katastro::EngineProfile {
-        model_sha256: "model".into(),
-        engine_sha256: "engine".into(),
-        settings_digest: "black".into(),
+        model: "model".into(),
+        engine: "engine".into(),
+        settings: "black".into(),
     };
     let mut scheduler = katastro::scheduler::Scheduler::new(
         1,
@@ -1857,9 +1857,9 @@ fn hidden_policy_preview_does_not_hide_the_recorded_moves_point_delta() {
             },
         );
         let profile = katastro::EngineProfile {
-            model_sha256: "model".into(),
-            engine_sha256: "engine".into(),
-            settings_digest: "black".into(),
+            model: "model".into(),
+            engine: "engine".into(),
+            settings: "black".into(),
         };
         let mut scheduler = katastro::scheduler::Scheduler::new(
             1,
@@ -2964,9 +2964,9 @@ fn recorded_delta_refines_and_survives_cache_reopen_without_an_engine() {
     let temp = tempfile::TempDir::new().unwrap();
     let mut state = evaluated_state(temp.path(), false);
     let profile = katastro::EngineProfile {
-        model_sha256: "model".into(),
-        engine_sha256: "engine".into(),
-        settings_digest: "black".into(),
+        model: "model".into(),
+        engine: "engine".into(),
+        settings: "black".into(),
     };
     for (node, value) in &state.snapshot.values {
         let key = state.review.analysis_key(*node, &profile).unwrap();

@@ -1,5 +1,5 @@
 use katastro::{
-    Color, Document, Point, digest,
+    Point,
     training::{Phase, Settings},
 };
 use serde_json::{Value, json};
@@ -156,94 +156,5 @@ fn suggested_lines_use_score_quality_without_winrate_filtering() {
         });
         assert_eq!(t.snapshot().lines.len(), 2);
         assert_eq!(t.snapshot().lines[1][0], Some(Point::new(4, 4)));
-    }
-}
-
-// Benefit: upgrading recalculates both old positive/negative indexes and grades,
-// while retaining historical attempts and reusing expensive position analysis.
-#[test]
-fn legacy_winrate_catalogs_and_completion_do_not_override_score_policy() {
-    for old_candidate in [true, false] {
-        let temp = tempfile::tempdir().unwrap();
-        let source = fixture(temp.path(), false);
-        let doc = Document::parse(&std::fs::read(&source).unwrap()).unwrap();
-        let mut t = trainer(temp.path());
-        let old_catalog = digest(
-            &serde_json::to_vec(&(
-                "training-candidates-v1",
-                doc.source_identity().unwrap(),
-                &doc.mainline,
-                "me",
-                Some(Color::Black),
-                profile(),
-            ))
-            .unwrap(),
-        );
-        rusqlite::Connection::open(temp.path().join("cache"))
-            .unwrap()
-            .execute(
-                "INSERT INTO training_games(key,result) VALUES (?1,?2)",
-                rusqlite::params![
-                    old_catalog,
-                    json!({"candidates":if old_candidate {vec![0]} else {vec![]},"complete":true})
-                        .to_string()
-                ],
-            )
-            .unwrap();
-        let old_problem = digest(
-            &serde_json::to_vec(&(
-                "me",
-                doc.source_identity().unwrap(),
-                doc.position(doc.mainline[0]).unwrap(),
-                profile(),
-            ))
-            .unwrap(),
-        );
-        let db = rusqlite::Connection::open(temp.path().join("reviews")).unwrap();
-        db.execute("INSERT INTO training_attempts(problem,outcome,report,document) VALUES (?1,'passed','null','null')", [&old_problem]).unwrap();
-        t.begin(vec![source.clone()], "me".into(), Settings::default())
-            .unwrap();
-        settle_with(&mut t, |q| {
-            let after = !q["moves"].as_array().unwrap().is_empty();
-            evaluated(
-                q,
-                false,
-                if after && !old_candidate { -2.0 } else { 8.0 },
-                if after { 0.4 } else { 0.8 },
-            )
-        });
-        assert_eq!(
-            t.snapshot().phase,
-            if old_candidate {
-                Phase::Idle
-            } else {
-                Phase::YourTurn
-            }
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM training_attempts WHERE problem=?1",
-                [&old_problem],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            1
-        );
-        drop(t);
-        let mut t = trainer(temp.path());
-        t.begin(vec![source], "me".into(), Settings::default())
-            .unwrap();
-        assert!(
-            t.next_request().unwrap().is_none(),
-            "restart reuses score-policy discovery and evaluations"
-        );
-        assert_eq!(
-            t.snapshot().phase,
-            if old_candidate {
-                Phase::Idle
-            } else {
-                Phase::YourTurn
-            }
-        );
     }
 }

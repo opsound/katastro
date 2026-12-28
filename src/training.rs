@@ -1,6 +1,6 @@
 //! Library exercises. All evaluations use Black's perspective internally.
 use crate::{
-    Analysis, Color, Document, EngineProfile, Point, Result, Review,
+    Analysis, Color, Document, EngineProfile, Fingerprint, Point, Result, Review,
     analysis::LIBRARY_PREVIEW_VISITS, digest,
 };
 use rand::{SeedableRng, rngs::StdRng};
@@ -23,6 +23,8 @@ pub mod view;
 const SCREEN_VISITS: u64 = crate::analysis::MIN_CACHE_VISITS;
 const POLICY: &str = "training-score-v2";
 const MAJOR_LOSS: f64 = 5.0;
+/// Coarse estimates get a wider net; confirmation requires a major loss.
+const SCREEN_LOSS: f64 = 3.0;
 pub const GRADE_VISITS: u64 = 512;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -87,11 +89,14 @@ struct Problem {
     prefix: Document,
 }
 enum Kind {
-    LibraryPreview(String),
-    Evaluation {
-        key: String,
-        position: String,
+    /// A score of the recorded line for library statistics.
+    Score {
+        position: Fingerprint,
         visits: u64,
+    },
+    Evaluation {
+        key: Fingerprint,
+        position: Fingerprint,
     },
     Opponent,
     Lines,
@@ -99,6 +104,11 @@ enum Kind {
 struct Job {
     query: Value,
     kind: Kind,
+}
+impl Job {
+    fn evaluates(&self, wanted: Fingerprint) -> bool {
+        matches!(self.kind, Kind::Evaluation { key, .. } if key == wanted)
+    }
 }
 pub struct Trainer {
     state: Snapshot,
@@ -111,7 +121,7 @@ pub struct Trainer {
     game: Option<catalog::Game>,
     confirming: Option<usize>,
     problem: Option<Problem>,
-    memo: HashMap<String, Analysis>,
+    memo: HashMap<Fingerprint, Analysis>,
     queue: VecDeque<Job>,
     pending: HashMap<String, Job>,
     sequence: u64,
@@ -290,15 +300,11 @@ impl Trainer {
             Ok(a)
         };
         match job.kind {
-            Kind::LibraryPreview(position) => self
+            Kind::Score { position, visits } => self
                 .review
-                .store_library_preview(&position, &evaluation(LIBRARY_PREVIEW_VISITS)?)?,
-            Kind::Evaluation {
-                key,
-                position,
-                visits,
-            } => {
-                let a = evaluation(visits)?;
+                .store_library_preview(&position, &evaluation(visits)?)?,
+            Kind::Evaluation { key, position } => {
+                let a = evaluation(GRADE_VISITS)?;
                 self.review.store_analysis(&position, &a)?;
                 self.review.store_analysis(&key, &a)?;
                 self.memo.insert(key, a);
@@ -314,7 +320,7 @@ impl Trainer {
                     self.state.phase = Phase::YourTurn;
                     self.state.status = "Your move · evaluations stay hidden".into();
                 } else {
-                    self.need(&doc, doc.selected, GRADE_VISITS, false)?;
+                    self.need(&doc, doc.selected, false)?;
                     self.state.phase = Phase::Grading;
                     self.state.status = "Comparing losses on your moves…".into();
                 }

@@ -3,9 +3,9 @@ use std::path::Path;
 
 pub fn profile() -> EngineProfile {
     EngineProfile {
-        model_sha256: "example-model".into(),
-        engine_sha256: "example-engine".into(),
-        settings_digest: "example-black-perspective".into(),
+        model: "example-model".into(),
+        engine: "example-engine".into(),
+        settings: "example-black-perspective".into(),
     }
 }
 

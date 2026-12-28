@@ -99,7 +99,7 @@ fn real_pipes_carry_reverse_order_streaming_results_and_cancellation_ack() {
         model,
     };
     let profile = Engine::profile(&config).unwrap();
-    assert!(!profile.model_sha256.is_empty());
+    assert!(!profile.model.is_empty());
     let mut engine = Engine::spawn(&config).unwrap();
     engine.send(&json!({"id":"query","analyzeTurns":[0,1,2],"maxVisits":8,"reportDuringSearchEvery":0.2})).unwrap();
     let mut turns = Vec::new();

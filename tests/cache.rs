@@ -1,11 +1,11 @@
-use katastro::{Analysis, EngineProfile, Point, Review};
+use katastro::{Analysis, EngineProfile, Point, Review, scheduler::Scheduler};
 use std::fs;
 use tempfile::TempDir;
 fn profile() -> EngineProfile {
     EngineProfile {
-        model_sha256: "model-a".into(),
-        engine_sha256: "engine-a".into(),
-        settings_digest: "black-perspective-v1".into(),
+        model: "model-a".into(),
+        engine: "engine-a".into(),
+        settings: "black-perspective-v1".into(),
     }
 }
 fn sample(visits: u64) -> Analysis {
@@ -136,13 +136,13 @@ fn reopen_restores_partial_analysis_and_deeper_results_without_an_engine() {
     assert_eq!(results[&line[1]], sample(64));
     assert!(!results.contains_key(&line[0]));
     let mut changed = profile();
-    changed.model_sha256 = "other-model".into();
+    changed.model = "other-model".into();
     assert!(app.cached_analysis(&changed).unwrap().is_empty());
     changed = profile();
-    changed.engine_sha256 = "other-engine".into();
+    changed.engine = "other-engine".into();
     assert!(app.cached_analysis(&changed).unwrap().is_empty());
     changed = profile();
-    changed.settings_digest = "other-settings".into();
+    changed.settings = "other-settings".into();
     assert!(app.cached_analysis(&changed).unwrap().is_empty());
 }
 #[test]
@@ -231,20 +231,6 @@ fn cheap_results_are_transient_and_only_deepest_eligible_results_are_saved() {
     app.select(1).unwrap();
     let branch = app.play(Some(Point::new(3, 3))).unwrap();
     drop(app);
-    // Simulate an older installation containing an obsolete one-visit row.
-    let conn = rusqlite::Connection::open(&cache).unwrap();
-    conn.execute(
-        "INSERT INTO analysis(key,visits,result) VALUES ('legacy-cheap',1,?1)",
-        [serde_json::to_string(&sample(1)).unwrap()],
-    )
-    .unwrap();
-    // Older deep rows had no candidate field; they still supply a chart estimate.
-    conn.execute(
-        "UPDATE analysis SET result=?1 WHERE visits=1024",
-        [r#"{"visits":1024,"winrate":0.0,"score_lead":0.0}"#],
-    )
-    .unwrap();
-    drop(conn);
     let mut reopened = Review::new(&reviews, &cache).unwrap();
     reopened.import(&source).unwrap();
     assert_eq!(reopened.document().unwrap().selected, branch);
@@ -288,7 +274,7 @@ fn chart_and_group_maps_keep_their_deepest_completed_depths_independently() {
     assert_eq!(
         cached[&1].ownership_depth(),
         64,
-        "a completed map must backfill missing legacy ownership without replacing the chart"
+        "a completed map must fill in missing ownership without replacing the chart"
     );
     map.visits = 256;
     map.ownership_visits = 256;
@@ -317,8 +303,96 @@ fn chart_and_group_maps_keep_their_deepest_completed_depths_independently() {
     );
 }
 
+/// The analysis cache can always be rebuilt, so one unreadable row must cost a
+/// recalculation of that position instead of the whole game's analysis.
 #[test]
-fn existing_sha256_cache_entry_reopens_with_the_same_engine_and_model() {
+fn an_unreadable_cached_result_is_recalculated_without_losing_the_rest_of_the_chart() {
+    for damage in [
+        "{\"visits\":",
+        "{}",
+        r#"{"visits":1024,"winrate":7.0,"score_lead":0.0}"#,
+    ] {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("game.sgf");
+        fs::write(&source, "(;SZ[9];B[cc];W[gg])").unwrap();
+        let cache = temp.path().join("cache");
+        let mut app = Review::new(&temp.path().join("reviews"), &cache).unwrap();
+        app.import(&source).unwrap();
+        app.select(1).unwrap();
+        let keys: Vec<_> = (0..3)
+            .map(|node| app.analysis_key(node, &profile()).unwrap())
+            .collect();
+        for key in &keys {
+            app.store_analysis(key, &sample(1024)).unwrap();
+        }
+        rusqlite::Connection::open(&cache)
+            .unwrap()
+            .execute(
+                "UPDATE analysis SET result=?1 WHERE key=?2",
+                rusqlite::params![damage, keys[1]],
+            )
+            .unwrap();
+        let chart = app.cached_analysis(&profile()).expect(damage);
+        assert_eq!(chart.keys().copied().collect::<Vec<_>>(), [0, 2]);
+        let mut scheduler = Scheduler::new(1, app.document().unwrap().clone(), profile(), chart);
+        let request = scheduler.next_request().unwrap().unwrap();
+        assert_eq!(request.query["analyzeTurns"], serde_json::json!([1]));
+        app.store_analysis(&keys[1], &sample(64)).unwrap();
+        assert_eq!(
+            app.cached_analysis(&profile()).unwrap()[&1].visits,
+            64,
+            "the unreadable row's recorded depth must not block its replacement"
+        );
+    }
+}
+
+/// An older release's analysis is recalculated, never misread, and reviews survive it.
+#[test]
+fn an_older_analysis_cache_is_replaced_without_touching_saved_variations() {
+    let temp = TempDir::new().unwrap();
+    let source = temp.path().join("game.sgf");
+    fs::write(&source, "(;SZ[9];B[cc];W[gg])").unwrap();
+    let (reviews, cache) = (temp.path().join("reviews"), temp.path().join("cache"));
+    let mut app = Review::new(&reviews, &cache).unwrap();
+    app.import(&source).unwrap();
+    app.select(1).unwrap();
+    let branch = app.play(Some(Point::new(3, 3))).unwrap();
+    drop(app);
+    fs::remove_file(&cache).unwrap();
+    let old = rusqlite::Connection::open(&cache).unwrap();
+    old.execute_batch(
+        "CREATE TABLE analysis (key TEXT PRIMARY KEY, visits INTEGER NOT NULL, result TEXT NOT NULL);
+         CREATE TABLE library_previews (key TEXT PRIMARY KEY, visits INTEGER NOT NULL, score_lead REAL NOT NULL);
+         CREATE TABLE training_games (key TEXT PRIMARY KEY, result TEXT NOT NULL);
+         INSERT INTO analysis VALUES ('old', 1024, '{}');",
+    )
+    .unwrap();
+    drop(old);
+    let mut app = Review::new(&reviews, &cache).unwrap();
+    app.import(&source).unwrap();
+    assert_eq!(app.document().unwrap().selected, branch);
+    assert!(app.cached_analysis(&profile()).unwrap().is_empty());
+    let key = app.analysis_key(branch, &profile()).unwrap();
+    app.store_analysis(&key, &sample(256)).unwrap();
+    drop(app);
+    // The current version's results stay, and the old ones take no space.
+    let mut app = Review::new(&reviews, &cache).unwrap();
+    app.import(&source).unwrap();
+    assert_eq!(
+        app.cached_analysis(&profile()).unwrap()[&branch].visits,
+        256
+    );
+    let rows: i64 = rusqlite::Connection::open(&cache)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM analysis", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+/// Hours of analysis are found again only while the same files and moves always produce
+/// the same key. After an intended change, raise the cache version and update these.
+#[test]
+fn analysis_keys_are_reproducible_and_follow_the_model_and_engine_contents() {
     use katastro::engine::{Engine, EngineConfig};
     let temp = TempDir::new().unwrap();
     let config = EngineConfig {
@@ -326,21 +400,24 @@ fn existing_sha256_cache_entry_reopens_with_the_same_engine_and_model() {
         executable: temp.path().join("engine"),
         analysis: Default::default(),
     };
-    fs::write(&config.model, vec![17; 131_073]).unwrap();
-    fs::write(&config.executable, b"sample executable").unwrap();
-    let sgf = temp.path().join("game.sgf");
-    fs::write(&sgf, b"(;SZ[9];B[aa])").unwrap();
-    let mut review = Review::new(&temp.path().join("reviews"), &temp.path().join("cache")).unwrap();
-    review.import(&sgf).unwrap();
-    // Existing on-disk SHA-256 key for these exact files, settings and position.
-    review
-        .store_analysis(
-            "bf25fdb53d77095afeba20e8b89ca4615a61a9e75a77854419b8c9100bd2b16e",
-            &sample(256),
-        )
-        .unwrap();
-    let restored = review
-        .cached_analysis(&Engine::profile(&config).unwrap())
-        .unwrap();
-    assert_eq!(restored.get(&1), Some(&sample(256)));
+    let source = temp.path().join("game.sgf");
+    fs::write(&source, b"(;SZ[9]KM[6.5]RU[Japanese];B[aa];W[])").unwrap();
+    let mut app = Review::new(&temp.path().join("reviews"), &temp.path().join("cache")).unwrap();
+    app.import(&source).unwrap();
+    let key = |model: &[u8], engine: &[u8]| {
+        fs::write(&config.model, model).unwrap();
+        fs::write(&config.executable, engine).unwrap();
+        app.analysis_key(2, &Engine::profile(&config).unwrap())
+            .unwrap()
+            .to_string()
+    };
+    // Larger than one read, so every part of a model file counts.
+    let mut model = vec![17; (1 << 20) + 7];
+    let original = key(&model, b"engine");
+    assert_eq!(original, "ee35690ea8045c22c6346fce1662d39a");
+    model[1 << 20] ^= 1;
+    assert_ne!(key(&model, b"engine"), original);
+    model[1 << 20] ^= 1;
+    assert_ne!(key(&model, b"newer engine"), original);
+    assert_eq!(key(&model, b"engine"), original);
 }

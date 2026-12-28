@@ -76,22 +76,6 @@ fn shallow_screening_resumes_into_statistics_and_training_from_the_same_scores()
         Category::Blunder
     );
     assert_eq!(review.cached_analysis(&profile()).unwrap()[&0].visits, 1024);
-    // A surviving budget-specific entry can restore an evicted chart score.
-    let evicted = review.analysis_key(2, &profile()).unwrap();
-    let cache = rusqlite::Connection::open(root.join("cache")).unwrap();
-    assert_eq!(
-        cache
-            .execute("DELETE FROM analysis WHERE key=?1", [&evicted])
-            .unwrap(),
-        1
-    );
-    background.preview_game(&source).unwrap();
-    assert!(background.next_request().unwrap().is_none());
-    assert!(
-        review.cached_analysis(&profile()).unwrap().contains_key(&2),
-        "Games needs the canonical score even when Training can reuse its budget-specific copy"
-    );
-
     // Training on the same positions uses the screen even when the archived
     // copy obtains its player names from the index, and the review has SGF names.
     let named = root.join("named.sgf");
@@ -401,7 +385,7 @@ fn candidate_identity_includes_player_color_position_and_engine_profile() {
     assert_eq!(t.next_request().unwrap().unwrap()["maxVisits"], 64);
     std::fs::write(&source, original).unwrap();
     let mut changed = profile();
-    changed.model_sha256 = "another-model".into();
+    changed.model = "another-model".into();
     let mut t = katastro::training::Trainer::new(
         &temp.path().join("reviews"),
         &temp.path().join("cache"),

@@ -415,7 +415,7 @@ fn screening_never_substitutes_for_confirmation_and_cache_identity_includes_the_
         "a shallow apparent swing is not an exercise"
     );
     let mut other = profile();
-    other.model_sha256 = "new-model".into();
+    other.model = "new-model".into();
     let mut t = Trainer::new(
         &temp.path().join("reviews"),
         &temp.path().join("cache"),

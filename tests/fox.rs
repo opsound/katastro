@@ -138,9 +138,9 @@ fn fox_komi_correction_preserves_legacy_variations_but_excludes_wrong_komi_cache
     // Fox metadata to simulate a database written before import normalization.
     std::fs::write(&legacy_source, sgf.replace("AP[foxwq]", "AP[other:1]")).unwrap();
     let profile = EngineProfile {
-        model_sha256: "model".into(),
-        engine_sha256: "engine".into(),
-        settings_digest: "black".into(),
+        model: "model".into(),
+        engine: "engine".into(),
+        settings: "black".into(),
     };
     let mut old = Review::new(&reviews, &cache).unwrap();
     old.import(&legacy_source).unwrap();
@@ -249,9 +249,9 @@ fn only_recognized_fox_komi_encodings_are_normalized() {
             1,
             review.document().unwrap().clone(),
             katastro::EngineProfile {
-                model_sha256: "m".into(),
-                engine_sha256: "e".into(),
-                settings_digest: "s".into(),
+                model: "m".into(),
+                engine: "e".into(),
+                settings: "s".into(),
             },
             Default::default(),
         );

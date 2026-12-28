@@ -195,6 +195,65 @@ fn midgame_setup_remains_reviewable_and_reports_incomplete_analysis() {
     assert_eq!(board.stone(Point::new(2, 2)), None);
     assert_eq!(board.stone(Point::new(3, 3)), Some(katastro::Color::Black));
     assert_eq!(board.stone(Point::new(6, 6)), Some(katastro::Color::White));
+    // KataGo cannot evaluate this branch either. Exploring it must not stop the
+    // analysis of positions before the setup edit.
+    client.send(Command::Play(Some(Point::new(4, 4)))).unwrap();
+    client.send(Command::Step(false)).unwrap();
+    let explored = until(&client, |s| {
+        s.document
+            .as_ref()
+            .is_some_and(|d| d.nodes.len() == 5 && d.selected == 3)
+    });
+    assert!(explored.running, "{:?}", explored.error);
+    assert_eq!(explored.error, None);
+}
+
+#[test]
+fn a_failed_open_never_shows_the_previous_games_evaluations() {
+    use katastro::{Analysis, EngineProfile, Review};
+    let temp = tempfile::TempDir::new().unwrap();
+    let reviews = temp.path().join("reviews");
+    let cache = temp.path().join("cache");
+    let [first, second] = ["first.sgf", "second.sgf"].map(|name| temp.path().join(name));
+    std::fs::write(&first, b"(;SZ[9];B[cc])").unwrap();
+    std::fs::write(&second, b"(;SZ[9];B[ee])").unwrap();
+    let profile = EngineProfile {
+        model: "model".into(),
+        engine: "engine".into(),
+        settings: "settings".into(),
+    };
+    let mut review = Review::new(&reviews, &cache).unwrap();
+    review.import(&first).unwrap();
+    review.save_profile(&profile).unwrap();
+    let key = review.analysis_key(1, &profile).unwrap();
+    review
+        .store_analysis(
+            &key,
+            &Analysis {
+                visits: 64,
+                winrate: 0.9,
+                score_lead: 12.0,
+                suggestions: vec![],
+                ownership: vec![],
+                ownership_visits: 0,
+            },
+        )
+        .unwrap();
+    let client = Client::spawn(reviews, cache.clone(), EngineConfig::default());
+    client.send(Command::Open(first)).unwrap();
+    until(&client, |s| s.values.contains_key(&1));
+    rusqlite::Connection::open(&cache)
+        .unwrap()
+        .execute_batch("DROP TABLE analysis")
+        .unwrap();
+    client.send(Command::Open(second.clone())).unwrap();
+    let second = second.canonicalize().unwrap();
+    let opened = until(&client, |s| s.source.as_ref() == Some(&second));
+    assert!(opened.error.is_some());
+    assert!(
+        opened.values.is_empty(),
+        "another game's score was shown for this position"
+    );
 }
 
 #[test]

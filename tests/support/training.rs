@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 pub fn profile() -> EngineProfile {
     EngineProfile {
-        model_sha256: "test-model".into(),
-        engine_sha256: "test-engine".into(),
-        settings_digest: "test-semantics".into(),
+        model: "test-model".into(),
+        engine: "test-engine".into(),
+        settings: "test-semantics".into(),
     }
 }
 pub fn fixture(root: &Path, white: bool) -> std::path::PathBuf {

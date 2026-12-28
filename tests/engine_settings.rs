@@ -198,7 +198,7 @@ fn capped_selection_backfills_ownership_without_replacing_deeper_analysis() {
 }
 
 #[test]
-fn runtime_controls_reach_the_engine_and_reuse_existing_cache_identity() {
+fn runtime_controls_reach_the_engine_and_reuse_existing_analysis() {
     let temp = tempfile::tempdir().unwrap();
     let mut cfg = config(temp.path());
     let profile = Engine::profile(&cfg).unwrap();
@@ -373,28 +373,10 @@ fn training_uses_chosen_capacity_but_keeps_its_fixed_grading_budget() {
 }
 
 #[test]
-fn legacy_settings_and_completed_analysis_keep_the_historical_defaults_and_identity() {
+fn engine_settings_saved_before_effort_controls_get_the_defaults() {
     let temp = tempfile::tempdir().unwrap();
     let cfg = config(temp.path());
-    let source = support::fixture(temp.path(), false);
-    let mut review = Review::new(&temp.path().join("reviews"), &temp.path().join("cache")).unwrap();
-    review.import(&source).unwrap();
-    let mut historical = Engine::profile(&cfg).unwrap();
-    historical.settings_digest = katastro::digest(b"logToStderr = true\nreportAnalysisWinratesAs = BLACK\nnumAnalysisThreads = 8\nnumSearchThreadsPerAnalysisThread = 1\nnnMaxBatchSize = 8\nnnCacheSizePowerOfTwo = 18\nnnMutexPoolSizePowerOfTwo = 14\nnumNNServerThreadsPerModel = 1\nmetalDeviceToUseThread0 = 0\nmaxVisits = 64\nanalysisPVLen = 1\n");
-    review
-        .store_analysis(
-            &review.analysis_key(0, &historical).unwrap(),
-            &Analysis {
-                visits: 512,
-                winrate: 0.5,
-                score_lead: 1.0,
-                suggestions: vec![],
-                ownership: vec![0.0; 81],
-                ownership_visits: 512,
-            },
-        )
-        .unwrap();
-    review.save_profile(&historical).unwrap();
+    drop(Review::new(&temp.path().join("reviews"), &temp.path().join("cache")).unwrap());
     let db = rusqlite::Connection::open(temp.path().join("reviews")).unwrap();
     db.execute(
         "INSERT INTO settings(key,value) VALUES ('engine',?1)",
@@ -409,14 +391,4 @@ fn legacy_settings_and_completed_analysis_keep_the_historical_defaults_and_ident
     let restored = c.recv(Duration::from_secs(5)).unwrap();
     assert!(restored.error.is_none());
     assert_eq!(restored.config.analysis, AnalysisSettings::default());
-    c.send(Command::Open(source)).unwrap();
-    let s = until(&c, |s| s.document.is_some());
-    assert_eq!(s.values[&0].visits, 512);
-    assert_eq!(
-        review
-            .cached_analysis(&Engine::profile(&restored.config).unwrap())
-            .unwrap()[&0]
-            .visits,
-        512
-    );
 }
