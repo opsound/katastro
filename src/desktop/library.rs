@@ -30,7 +30,7 @@ impl Library {
     pub fn new(
         options: Vec<archive::Options>,
         ctx: &egui::Context,
-        databases: (PathBuf, PathBuf),
+        databases: crate::Databases,
     ) -> Self {
         let archives = options
             .into_iter()

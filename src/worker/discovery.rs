@@ -1,13 +1,13 @@
 use super::*;
 use crate::{
-    EngineProfile,
+    Databases, EngineProfile,
     analysis::{LIBRARY_PREVIEW_VISITS, MIN_CACHE_VISITS},
     training::{GRADE_VISITS, Phase, Trainer},
 };
 
 #[derive(Default)]
 pub(super) struct Discovery {
-    storage: (PathBuf, PathBuf),
+    databases: Databases,
     libraries: Vec<(String, Vec<PathBuf>)>,
     // Newest game from each server first. Walk this order once per visit tier.
     order: Vec<(usize, usize)>,
@@ -20,7 +20,7 @@ pub(super) struct Discovery {
 impl Discovery {
     pub fn new(reviews: PathBuf, cache: PathBuf) -> Self {
         Self {
-            storage: (reviews, cache),
+            databases: Databases { reviews, cache },
             ..Default::default()
         }
     }
@@ -69,14 +69,9 @@ impl Discovery {
     }
     fn trainer(&self, profile: EngineProfile) -> Result<Trainer> {
         Trainer::new(
-            &self.storage.0,
-            &self.storage.1,
-            &self
-                .storage
-                .0
-                .parent()
-                .unwrap_or(std::path::Path::new("."))
-                .join("Training"),
+            &self.databases.reviews,
+            &self.databases.cache,
+            &self.databases.folder().join("Training"),
             profile,
         )
     }

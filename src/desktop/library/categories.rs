@@ -31,7 +31,7 @@ pub(super) struct Scanner {
 }
 
 impl Scanner {
-    pub(super) fn new(databases: (PathBuf, PathBuf), ctx: egui::Context) -> Self {
+    pub(super) fn new(databases: crate::Databases, ctx: egui::Context) -> Self {
         let mail = Arc::new(Mutex::new(Mailbox::default()));
         let (wake, rx) = mpsc::sync_channel(1);
         let shared = mail.clone();
@@ -62,7 +62,7 @@ impl Scanner {
                 };
                 if let Some(scan) = &mut scan {
                     if review.is_none() {
-                        review = Review::new(&databases.0, &databases.1).ok();
+                        review = Review::new(&databases.reviews, &databases.cache).ok();
                     }
                     let profile = cached_profile.resolve(&scan.config, review.as_ref());
                     scan.refresh(

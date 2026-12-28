@@ -193,7 +193,7 @@ pub(super) fn analysis_details(
                         format!(
                             "{} visits · {}",
                             value.visits,
-                            if value.visits < 64 {
+                            if value.visits < crate::analysis::MIN_CACHE_VISITS {
                                 "provisional"
                             } else {
                                 "refined estimate"

@@ -182,7 +182,7 @@ impl View {
                         }
                         ui.small("Checks every 15 minutes while Katastro is open.");
                     });
-                    let needs_password = state.server == Server::Pandanet;
+                    let needs_password = state.server.needs_password();
                     if !needs_password {
                         ui.small("Public game records · only your username is needed.");
                     }

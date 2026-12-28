@@ -1036,3 +1036,18 @@ Tests for the retired formats were removed with them: SHA-256 keys, results stor
 A new training test offers the opponent an immediate ko recapture as its most likely move and expects another move. It passed with the old per-candidate replay and fails when candidates are tested without the game's history.
 
 Dropping a copy of a real 568 MB cache with 162,439 results took 1.9 seconds once, and later opens took about a millisecond. Four connections opening it together all succeeded, in 2.0 seconds. That is close to the 3-second lock limit, so opening the cache now waits up to 60 seconds. With another connection holding the lock for 5 seconds, the previous code failed after 3.2 seconds with "database is locked" and the new code opened after 5.1 seconds. This was a manual check, because a routine test would need the same delay.
+
+### Deliberate regressions
+
+Seventeen temporary changes to the cache, scheduling and discovery code ran against the full suite. Twelve failed a test at once. Five survived and led to better tests, which now catch them:
+
+- An impossible cached winrate was accepted, because the damaged fixture lacked other fields too.
+- Comment-only nodes were searched as new positions.
+- Losses around two moves in a row by one player became exercises. This was two changes, one for each player.
+- An interrupted refresh left the old exercise list marked as finished.
+
+Giving archive failures types showed that two sync decisions had no test: stopping after HTTP 429 or 503, and not resubmitting a rejected password on schedule. Both do now.
+
+One change still survives. Removing the scheduler's explicit wait for the first coverage request fails no test, because positions without a score already hold back other work.
+
+All six real-engine checks passed on KataGo 1.19.0 after the last change, and no temporary engine configuration files were left behind.

@@ -399,3 +399,70 @@ fn candidate_identity_includes_player_color_position_and_engine_profile() {
     assert_eq!(t.snapshot().phase, Phase::Searching);
     assert_eq!(t.next_request().unwrap().unwrap()["maxVisits"], 64);
 }
+
+/// Correspondence and hand-edited records can hold two moves in a row by one player. A
+/// loss there is not an exercise: the player would be asked to move out of turn.
+#[test]
+fn losses_around_out_of_turn_moves_do_not_become_exercises() {
+    for (moves, last_good) in [
+        // The player's own second move in a row, then the opponent's.
+        (";B[aa];B[bb];W[cc];B[dd];W[ee];B[ff];W[gg]", 1),
+        (";B[aa];W[bb];W[cc];B[dd];W[ee];B[ff];W[gg]", 2),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("game.sgf");
+        std::fs::write(&source, format!("(;SZ[9]PB[me]PW[opponent]{moves})")).unwrap();
+        let mut t = trainer(temp.path());
+        t.prepare(vec![source], "me".into(), false).unwrap();
+        let requests = settle_with(&mut t, |q| {
+            let mut r = reply(q, false, false);
+            let played = q["moves"].as_array().unwrap().len();
+            r["rootInfo"]["scoreLead"] = if played <= last_good { 8 } else { -2 }.into();
+            r
+        });
+        assert_eq!(requests.len(), 8, "screen every position: {moves}");
+        assert!(
+            requests.iter().all(|q| q["maxVisits"] == 64),
+            "no loss needs confirmation: {moves}"
+        );
+    }
+}
+
+/// Deeper review results can reveal another exercise. Leaving before its confirmation
+/// arrives must not leave the old list marked as finished, or it would never be found.
+#[test]
+fn an_interrupted_refresh_is_finished_by_the_next_preparation() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = fixture(temp.path(), false);
+    let mut t = trainer(temp.path());
+    t.prepare(vec![source.clone()], "me".into(), false).unwrap();
+    settle(&mut t, false, false);
+    t.prepare(vec![source.clone()], "me".into(), false).unwrap();
+    assert!(t.next_request().unwrap().is_none(), "the game is finished");
+
+    let mut review = Review::new(&temp.path().join("reviews"), &temp.path().join("cache")).unwrap();
+    review.import(&source).unwrap();
+    let key = review.analysis_key(12, &profile()).unwrap();
+    review
+        .store_analysis(
+            &key,
+            &Analysis {
+                visits: 1024,
+                score_lead: 20.,
+                winrate: 0.9,
+                suggestions: searched_moves(12, 1024),
+                ownership: vec![],
+                ownership_visits: 0,
+            },
+        )
+        .unwrap();
+    t.prepare(vec![source.clone()], "me".into(), true).unwrap();
+    let confirmation = t.next_request().unwrap().expect("a new loss to confirm");
+    assert_eq!(confirmation["analyzeTurns"][0], 13);
+    drop(t);
+
+    let mut t = trainer(temp.path());
+    t.prepare(vec![source], "me".into(), false).unwrap();
+    let resumed = t.next_request().unwrap().expect("unfinished work resumes");
+    assert_eq!(resumed["analyzeTurns"][0], 13);
+}

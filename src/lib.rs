@@ -22,6 +22,7 @@ pub mod worker;
 pub use analysis::{Analysis, EngineProfile, SuggestedMove};
 pub use fingerprint::Fingerprint;
 pub use game::{Board, Color, Document, Move, Node, NodeId, NodePosition, Point};
+pub(crate) use review::Databases;
 pub use review::Review;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub fn digest(bytes: &[u8]) -> String {

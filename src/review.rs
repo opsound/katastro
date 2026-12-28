@@ -13,6 +13,18 @@ pub struct Review {
     pub(crate) document_key: String,
     pub(crate) source: Option<PathBuf>,
 }
+/// Where saved reviews and the rebuildable analysis cache live.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Databases {
+    pub reviews: PathBuf,
+    pub cache: PathBuf,
+}
+impl Databases {
+    /// The application folder, which also holds training and played games.
+    pub fn folder(&self) -> &Path {
+        self.reviews.parent().unwrap_or(Path::new("."))
+    }
+}
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 pub(crate) fn connection(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {

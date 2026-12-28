@@ -56,7 +56,7 @@ pub struct DesktopApp {
     training_view: crate::training::view::View,
     training_state: crate::training::Snapshot,
     training_client: Option<crate::training::client::Client>,
-    training_databases: (PathBuf, PathBuf),
+    databases: crate::Databases,
     training_selection: Option<(PathBuf, usize, Vec<Option<crate::Point>>)>,
 }
 impl DesktopApp {
@@ -150,7 +150,10 @@ impl DesktopApp {
             style.visuals.selection.bg_fill = egui::Color32::from_rgb(53, 109, 94);
             style.visuals.panel_fill = egui::Color32::from_rgb(26, 30, 36);
         });
-        let training_databases = (reviews.clone(), cache.clone());
+        let databases = crate::Databases {
+            reviews: reviews.clone(),
+            cache: cache.clone(),
+        };
         let wake = ctx.clone();
         let client = Client::spawn_with_wake(
             reviews,
@@ -169,13 +172,13 @@ impl DesktopApp {
             settings: Default::default(),
             opponent: None,
             dialogs: services.dialogs,
-            library: library::Library::new(services.sync, ctx, training_databases.clone()),
+            library: library::Library::new(services.sync, ctx, databases.clone()),
             browsing_games: false,
             pending_dialog: None,
             training_view: Default::default(),
             training_state: Default::default(),
             training_client: None,
-            training_databases,
+            databases,
             training_selection: None,
         }
     }
@@ -311,10 +314,7 @@ impl eframe::App for DesktopApp {
             let action = view.render(
                 ui,
                 &self.state.config,
-                self.training_databases
-                    .0
-                    .parent()
-                    .unwrap_or(std::path::Path::new(".")),
+                self.databases.folder(),
                 &mut self.sound,
                 &mut muted,
             );

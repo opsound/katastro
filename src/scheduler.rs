@@ -1,5 +1,8 @@
 use crate::engine::AnalysisSettings;
-use crate::{Analysis, Document, EngineProfile, Fingerprint, NodeId, Result, analysis::Identity};
+use crate::{
+    Analysis, Document, EngineProfile, Fingerprint, NodeId, Result,
+    analysis::{Identity, MIN_CACHE_VISITS},
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug)]
@@ -74,7 +77,7 @@ impl Scheduler {
     ) -> Self {
         let interactive = values
             .get(&doc.selected)
-            .filter(|v| v.visits >= 64)
+            .filter(|v| v.visits >= MIN_CACHE_VISITS)
             .map(|_| doc.selected);
         Self {
             values,
@@ -135,8 +138,8 @@ impl Scheduler {
                         &[node],
                         if current == 0 {
                             1
-                        } else if current < 64 || missing_ownership {
-                            64
+                        } else if current < MIN_CACHE_VISITS || missing_ownership {
+                            MIN_CACHE_VISITS
                         } else {
                             budgets(self.limit())
                                 .find(|v| *v > current)
@@ -185,7 +188,7 @@ impl Scheduler {
         if self
             .inflight
             .values()
-            .any(|r| r.purpose == Purpose::Interactive && r.visits <= 64)
+            .any(|r| r.purpose == Purpose::Interactive && r.visits <= MIN_CACHE_VISITS)
         {
             return Ok(None);
         }
@@ -218,7 +221,9 @@ impl Scheduler {
                 return self.request(&[node], visits, Purpose::Refinement).map(Some);
             }
             // Finish reusable coverage before deeper searches compete with its tail.
-            if visits == 64 && self.inflight.values().any(|r| r.visits <= 64) {
+            if visits == MIN_CACHE_VISITS
+                && self.inflight.values().any(|r| r.visits <= MIN_CACHE_VISITS)
+            {
                 return Ok(None);
             }
         }
@@ -281,7 +286,7 @@ impl Scheduler {
                 && self
                     .values
                     .get(&self.doc.selected)
-                    .is_some_and(|v| v.visits < 64)
+                    .is_some_and(|v| v.visits < MIN_CACHE_VISITS)
             {
                 self.interactive = Some(self.doc.selected);
             }
@@ -293,7 +298,10 @@ impl Scheduler {
         Ok(accepted)
     }
     pub fn select(&mut self, doc: Document) -> Vec<Cancellation> {
-        let quick = self.values.get(&doc.selected).is_none_or(|v| v.visits < 64);
+        let quick = self
+            .values
+            .get(&doc.selected)
+            .is_none_or(|v| v.visits < MIN_CACHE_VISITS);
         let mut canceled: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for request in self
             .inflight

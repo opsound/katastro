@@ -81,3 +81,7 @@ cargo test --release --test import_performance cached_library -- --ignored --noc
 ## Sampling an opponent's move
 
 Choosing a human-like reply copied and replayed the whole game for each legal candidate. It now replays the game once and tests every candidate against that board and ko history. For a synthetic 200-move 19×19 game with 362 weighted moves, the median of 21 release-build samples fell from 22.08 ms to 0.10 ms.
+
+## Resuming with fast file hashes
+
+Resuming a review hashes the complete model and engine files and identifies every cached position. The `warm_resume_to_worker_snapshot` check above, run alternately on the previous and current code with the same 199-position game, b10c384 model and KataGo 1.19.0, gave medians of 26.17 and 27.39 ms before and 6.58 and 7.14 ms after. The difference combines xxh3 file hashes with chained position keys.

@@ -21,8 +21,8 @@ impl DesktopApp {
                 let wake = ctx.clone();
                 self.training_client = Some(client::Client::spawn(
                     client::Options::new(
-                        self.training_databases.0.clone(),
-                        self.training_databases.1.clone(),
+                        self.databases.reviews.clone(),
+                        self.databases.cache.clone(),
                         self.state.config.clone(),
                     ),
                     games,

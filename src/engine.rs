@@ -1,15 +1,12 @@
-use crate::{EngineProfile, Fingerprint, Result};
+use crate::{EngineProfile, Fingerprint, Result, analysis::MIN_CACHE_VISITS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    fs,
     io::{BufRead, BufReader, Write},
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver},
-    },
+    sync::mpsc::{self, Receiver},
     thread,
     time::Duration,
 };
@@ -39,19 +36,19 @@ impl Default for AnalysisSettings {
     }
 }
 impl AnalysisSettings {
+    pub(crate) const VISITS: RangeInclusive<u64> = MIN_CACHE_VISITS..=1_048_576;
+    pub(crate) const POSITIONS: RangeInclusive<usize> = 1..=32;
+    pub(crate) const THREADS: RangeInclusive<usize> = 1..=16;
     pub fn validate(&self) -> Result<()> {
-        if self
-            .max_visits
-            .is_some_and(|v| !(64..=1_048_576).contains(&v))
-        {
+        if self.max_visits.is_some_and(|v| !Self::VISITS.contains(&v)) {
             return Err(
                 "Visits per position must be between 64 and 1,048,576, or unlimited".into(),
             );
         }
-        if !(1..=32).contains(&self.parallel_positions) {
+        if !Self::POSITIONS.contains(&self.parallel_positions) {
             return Err("Parallel positions must be between 1 and 32".into());
         }
-        if !(1..=16).contains(&self.threads_per_position) {
+        if !Self::THREADS.contains(&self.threads_per_position) {
             return Err("Threads per position must be between 1 and 16".into());
         }
         Ok(())
@@ -89,7 +86,8 @@ pub struct Engine {
     child: Child,
     stdin: ChildStdin,
     events: Receiver<EngineEvent>,
-    config_path: PathBuf,
+    /// Removed when the engine is dropped or fails to start.
+    _config: tempfile::NamedTempFile,
 }
 impl Engine {
     pub fn spawn_with_human(config: &EngineConfig, human: &Path) -> Result<Self> {
@@ -106,35 +104,27 @@ impl Engine {
         if !config.model.is_file() {
             return Err("Choose a KataGo .bin.gz model in Engine settings".into());
         }
-        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let config_path = std::env::temp_dir().join(format!(
-            "katastro-{}-{}.cfg",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::write(&config_path, configuration(&config.analysis))?;
+        let mut settings = tempfile::Builder::new()
+            .prefix("katastro-")
+            .suffix(".cfg")
+            .tempfile()?;
+        settings.write_all(configuration(&config.analysis).as_bytes())?;
         let mut command = Command::new(&config.executable);
         command.arg("analysis");
         if let Some(human) = human {
             command.arg("-human-model").arg(human);
         }
-        let spawned = command
+        let mut child = command
             .arg("-config")
-            .arg(&config_path)
+            .arg(settings.path())
             .arg("-model")
             .arg(&config.model)
             .arg("-quit-without-waiting")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn();
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(error) => {
-                let _ = fs::remove_file(&config_path);
-                return Err(format!("Could not start KataGo: {error}").into());
-            }
-        };
+            .spawn()
+            .map_err(|error| format!("Could not start KataGo: {error}"))?;
         let stdin = child.stdin.take().ok_or("KataGo stdin unavailable")?;
         let stdout = child.stdout.take().ok_or("KataGo stdout unavailable")?;
         let stderr = child.stderr.take().ok_or("KataGo stderr unavailable")?;
@@ -179,7 +169,7 @@ impl Engine {
             child,
             stdin,
             events,
-            config_path,
+            _config: settings,
         })
     }
     pub fn send(&mut self, request: &Value) -> Result<()> {
@@ -209,6 +199,5 @@ impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = fs::remove_file(&self.config_path);
     }
 }

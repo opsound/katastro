@@ -33,6 +33,10 @@ impl Server {
             Self::Ogs => "OGS",
         }
     }
+    /// Fox and OGS publish their game records.
+    pub(crate) fn needs_password(self) -> bool {
+        self == Self::Pandanet
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -235,12 +239,12 @@ impl Service {
                 if username.is_empty()
                     || too_long
                     || username.chars().any(|c| c.is_control())
-                    || (self.state.server == Server::Pandanet && password.is_empty())
+                    || (self.state.server.needs_password() && password.is_empty())
                 {
                     return Err(format!(
                         "Enter your {} username{}",
                         self.state.server.label(),
-                        if self.state.server == Server::Pandanet {
+                        if self.state.server.needs_password() {
                             " and password"
                         } else {
                             ""
@@ -249,7 +253,7 @@ impl Service {
                     .into());
                 }
                 self.state.username = username.into();
-                self.state.remember = remember && self.state.server == Server::Pandanet;
+                self.state.remember = remember && self.state.server.needs_password();
                 self.state.automatic = true;
                 self.password = Some(password);
                 self.needs_login = false;
@@ -272,7 +276,7 @@ impl Service {
                 self.next_due = 0;
             }
             Command::Disconnect => {
-                if self.state.server == Server::Pandanet {
+                if self.state.server.needs_password() {
                     self.credentials.forget(&self.state.username)?;
                 }
                 self.password = None;

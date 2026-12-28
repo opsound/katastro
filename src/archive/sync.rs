@@ -10,13 +10,13 @@ impl Service {
     ) -> Result<()> {
         self.next_due = now.saturating_add(SYNC_INTERVAL);
         self.state.error = None;
-        if self.state.server == Server::Pandanet && self.password.is_none() && self.state.remember {
+        if self.state.server.needs_password() && self.password.is_none() && self.state.remember {
             self.password = self
                 .credentials
                 .load(&self.state.username)?
                 .map(Zeroizing::new);
         }
-        if self.state.server == Server::Pandanet && self.password.is_none() {
+        if self.state.server.needs_password() && self.password.is_none() {
             self.needs_login = true;
             return Err(Failure::SignInRequired("Pandanet sign-in required to sync games").into());
         }
@@ -56,7 +56,7 @@ impl Service {
             cancel.check()?;
             self.needs_login = false;
             if self.remember_pending {
-                if self.state.server == Server::Pandanet {
+                if self.state.server.needs_password() {
                     if self.state.remember {
                         self.credentials
                             .save(&self.state.username, self.password.as_deref().unwrap())?;

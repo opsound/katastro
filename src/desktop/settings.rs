@@ -50,7 +50,7 @@ impl DesktopApp {
                 ui.add_enabled_ui(limited, |ui| {
                     ui.horizontal(|ui| {
                         let label = ui.label("Visits per position");
-                        if ui.add(egui::DragValue::new(&mut self.settings.visit_limit).range(64..=1_048_576).speed(16))
+                        if ui.add(egui::DragValue::new(&mut self.settings.visit_limit).range(crate::engine::AnalysisSettings::VISITS).speed(16))
                             .labelled_by(label.id).changed() {
                             self.settings.analysis.max_visits = Some(self.settings.visit_limit);
                         }
@@ -61,10 +61,10 @@ impl DesktopApp {
                 ui.strong("Compute use");
                 egui::Grid::new("engine-compute").spacing([20.0,8.0]).show(ui, |ui| {
                     let label = ui.label("Parallel positions");
-                    ui.add(egui::DragValue::new(&mut self.settings.analysis.parallel_positions).range(1..=32)).labelled_by(label.id);
+                    ui.add(egui::DragValue::new(&mut self.settings.analysis.parallel_positions).range(crate::engine::AnalysisSettings::POSITIONS)).labelled_by(label.id);
                     ui.end_row();
                     let label = ui.label("Threads per position");
-                    ui.add(egui::DragValue::new(&mut self.settings.analysis.threads_per_position).range(1..=16)).labelled_by(label.id);
+                    ui.add(egui::DragValue::new(&mut self.settings.analysis.threads_per_position).range(crate::engine::AnalysisSettings::THREADS)).labelled_by(label.id);
                     ui.end_row();
                 });
                 ui.label("Parallel positions spreads work across the game. Threads per position assigns more CPU work to each search. Higher settings are not always faster.");
