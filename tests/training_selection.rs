@@ -17,7 +17,7 @@ fn repeated(q: &Value, white: bool, key: &str) -> Value {
         .saturating_sub(usize::from(white));
     let score = if n.is_multiple_of(2) { 8.0 } else { 2.0 };
     r["rootInfo"]["scoreLead"] = json!(if white { -score } else { score });
-    if q["overrideSettings"]["analysisPVLen"].as_u64().unwrap_or(1) == 1 {
+    if line_length(q) == 1 {
         r["moveInfos"] =
             json!([{"move":key,"visits":q["maxVisits"],"winrate":0.5,"scoreLead":8.0}]);
     }

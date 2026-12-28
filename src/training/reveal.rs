@@ -1,5 +1,7 @@
 //! Suggested lines and persistent private review branches.
 use super::*;
+/// Moves shown per suggestion, including the suggested move itself.
+const LINE_MOVES: usize = 12;
 impl Trainer {
     pub fn reveal(&mut self) -> Result<()> {
         if !matches!(
@@ -19,7 +21,8 @@ impl Trainer {
         let doc = p.doc.clone();
         let node = doc.mainline[p.index];
         let mut query = self.query(&doc, node, GRADE_VISITS)?;
-        query["overrideSettings"] = json!({"analysisPVLen":12});
+        // A query field, not a search setting: KataGo ignores it in overrideSettings.
+        query["analysisPVLen"] = json!(LINE_MOVES);
         self.queue.push_back(Job {
             query,
             kind: Kind::Lines,
@@ -83,7 +86,7 @@ impl Trainer {
             };
             let points = pv
                 .iter()
-                .take(12)
+                .take(LINE_MOVES)
                 .map(|value| Point::from_gtp(value.as_str().ok_or("Invalid PV move")?, doc.size))
                 .collect::<Result<Vec<_>>>();
             let Ok(points) = points else {

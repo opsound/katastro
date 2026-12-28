@@ -42,6 +42,11 @@ pub fn trainer(root: &Path) -> Trainer {
     )
     .unwrap()
 }
+/// KataGo reads `analysisPVLen` beside `maxVisits` and ignores it in `overrideSettings`.
+/// The configured default reports one move after each candidate.
+pub fn line_length(q: &Value) -> u64 {
+    q["analysisPVLen"].as_u64().unwrap_or(1)
+}
 // Fixed outcomes are in Black's perspective. A divergent attempt can recover the lead.
 pub fn reply(q: &Value, white: bool, good: bool) -> Value {
     let moves = q["moves"].as_array().unwrap();
@@ -63,7 +68,7 @@ pub fn reply(q: &Value, white: bool, good: bool) -> Value {
         policy[81] = 1.0;
         r["humanPolicy"] = json!(policy);
     }
-    if q["overrideSettings"]["analysisPVLen"].as_u64().unwrap_or(1) > 1 {
+    if line_length(q) > 1 {
         r["moveInfos"] = json!([
     {"move":"D5","visits":240,"winrate":if white {0.2} else {0.8},"scoreLead":if white {-8.0} else {8.0},"pv":["D5","E5","F5"]},
     {"move":"E5","visits":200,"winrate":if white {0.21} else {0.79},"scoreLead":if white {-7.5} else {7.5},"pv":["E5","D5","C5"]},

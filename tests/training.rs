@@ -327,6 +327,10 @@ fn stale_or_partial_replies_cannot_change_the_board_and_give_up_unlocks_only_goo
         2,
         "present only the two plausible lines"
     );
+    assert!(
+        t.snapshot().lines.iter().all(|line| line.len() == 3),
+        "each suggestion must continue past the opponent's first reply"
+    );
     let (path, index) = t.snapshot().reveal.unwrap();
     let d = Document::parse(&std::fs::read(&path).unwrap()).unwrap();
     let anchor = d.mainline[index];

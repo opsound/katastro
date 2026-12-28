@@ -338,13 +338,14 @@ fn real_human_policy_and_strong_multi_move_lines_share_a_persistent_engine() {
     q["id"] = json!("strong");
     q["maxVisits"] = json!(512);
     q["includePolicy"] = json!(false);
-    q["overrideSettings"] = json!({"analysisPVLen":12});
+    q["overrideSettings"] = json!({});
+    q["analysisPVLen"] = json!(12);
     engine.send(&q).unwrap();
     let r = response(&engine);
     assert!(r.get("error").is_none(), "{r}");
     assert!(r["rootInfo"]["visits"].as_u64().unwrap() >= 512);
     let pv = r["moveInfos"][0]["pv"].as_array().unwrap();
-    assert!(pv.len() >= 2);
+    assert!(pv.len() > 2, "the default setting stops after one reply");
     let mut line = doc.clone();
     line.selected = 2;
     for m in pv {
