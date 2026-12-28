@@ -13,12 +13,13 @@ pub struct Review {
     pub(crate) document_key: String,
     pub(crate) source: Option<PathBuf>,
 }
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 pub(crate) fn connection(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let conn = Connection::open(path)?;
-    conn.busy_timeout(std::time::Duration::from_secs(3))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
     Ok(conn)
 }

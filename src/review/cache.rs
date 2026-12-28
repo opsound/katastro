@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 /// another version's cache is discarded instead of migrated.
 const VERSION: i64 = 2;
 pub(super) fn prepare(cache: &mut Connection) -> Result<()> {
+    // Discarding a large cache takes seconds, and the app's other threads wait for it.
+    cache.busy_timeout(std::time::Duration::from_secs(60))?;
     let transaction = cache.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != VERSION {
@@ -22,7 +24,8 @@ pub(super) fn prepare(cache: &mut Connection) -> Result<()> {
         )?;
         transaction.pragma_update(None, "user_version", VERSION)?;
     }
-    Ok(transaction.commit()?)
+    transaction.commit()?;
+    Ok(cache.busy_timeout(BUSY_TIMEOUT)?)
 }
 fn read_analysis(db: &Connection, key: &Fingerprint, visits: u64) -> Result<Option<Analysis>> {
     let value: Option<Option<String>> = db

@@ -1034,3 +1034,5 @@ The analysis cache now uses 128-bit xxh3 keys, one table for complete results an
 Tests for the retired formats were removed with them: SHA-256 keys, results stored only under a training budget, and roots without candidate moves. The routine suite passes with 271 tests.
 
 A new training test offers the opponent an immediate ko recapture as its most likely move and expects another move. It passed with the old per-candidate replay and fails when candidates are tested without the game's history.
+
+Dropping a copy of a real 568 MB cache with 162,439 results took 1.9 seconds once, and later opens took about a millisecond. Four connections opening it together all succeeded, in 2.0 seconds. That is close to the 3-second lock limit, so opening the cache now waits up to 60 seconds. With another connection holding the lock for 5 seconds, the previous code failed after 3.2 seconds with "database is locked" and the new code opened after 5.1 seconds. This was a manual check, because a routine test would need the same delay.

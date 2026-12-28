@@ -95,7 +95,8 @@ fn shallow_screening_handles_a_missing_game_and_keeps_the_prefix_before_setup_ed
     let mut t = trainer(temp.path());
     t.screen_game(&path).unwrap();
     assert!(t.next_request().unwrap().is_none());
-    std::fs::write(&path, "(;SZ[9];B[aa];AB[cc];W[dd])").unwrap();
+    // A comment without a move is the same position, not another search.
+    std::fs::write(&path, "(;SZ[9];B[aa];C[pause];AB[cc];W[dd])").unwrap();
     t.screen_game(&path).unwrap();
     let scanned = settle(&mut t, false, false);
     assert_eq!(
