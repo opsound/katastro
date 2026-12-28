@@ -1,8 +1,41 @@
 //! Go rules and connected chains; shared by replay and board overlays.
 use super::{Color, Move, Point};
 use crate::Result;
-use std::collections::HashSet;
-pub(super) type BoardHistory = Vec<(Vec<Option<Color>>, Color)>;
+/// Positions since the last setup edit, for ko and superko. Walking a tree depth
+/// first keeps one history and rewinds it at each fork instead of copying it.
+#[derive(Default)]
+pub(super) struct BoardHistory {
+    positions: Vec<(Vec<Option<Color>>, Color)>,
+    start: usize,
+}
+#[derive(Clone, Copy)]
+pub(super) struct Mark {
+    start: usize,
+    end: usize,
+}
+impl BoardHistory {
+    pub fn record(&mut self, board: &Board) {
+        self.positions.push((board.cells.clone(), board.next));
+    }
+    /// A setup edit ends the reach of earlier positions, which other forks may still need.
+    pub fn restart(&mut self, board: &Board) {
+        self.start = self.positions.len();
+        self.record(board);
+    }
+    pub fn mark(&self) -> Mark {
+        Mark {
+            start: self.start,
+            end: self.positions.len(),
+        }
+    }
+    pub fn rewind(&mut self, mark: Mark) {
+        self.start = mark.start;
+        self.positions.truncate(mark.end);
+    }
+    fn reachable(&self) -> &[(Vec<Option<Color>>, Color)] {
+        &self.positions[self.start..]
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Board {
     pub size: usize,
@@ -51,48 +84,43 @@ impl Board {
         f64::from(area[0] - area[1]) - komi
     }
 
-    fn neighbors(&self, index: usize) -> Vec<usize> {
-        let x = index % self.size;
-        let y = index / self.size;
-        let mut out = Vec::with_capacity(4);
-        if x > 0 {
-            out.push(index - 1);
-        }
-        if x + 1 < self.size {
-            out.push(index + 1);
-        }
-        if y > 0 {
-            out.push(index - self.size);
-        }
-        if y + 1 < self.size {
-            out.push(index + self.size);
-        }
-        out
+    fn neighbors(&self, index: usize) -> impl Iterator<Item = usize> + use<> {
+        let size = self.size;
+        let (x, y) = (index % size, index / size);
+        [
+            (x > 0).then(|| index - 1),
+            (x + 1 < size).then(|| index + 1),
+            (y > 0).then(|| index - size),
+            (y + 1 < size).then(|| index + size),
+        ]
+        .into_iter()
+        .flatten()
     }
     pub(crate) fn group(&self, start: usize) -> (Vec<usize>, bool) {
         let color = self.cells[start];
-        let mut seen = HashSet::new();
-        let mut stack = vec![start];
+        let mut seen = vec![false; self.cells.len()];
+        seen[start] = true;
+        let mut group = vec![start];
+        let mut visited = 0;
         let mut liberty = false;
-        while let Some(index) = stack.pop() {
-            if !seen.insert(index) {
-                continue;
-            }
+        while let Some(&index) = group.get(visited) {
+            visited += 1;
             for neighbor in self.neighbors(index) {
                 if self.cells[neighbor].is_none() {
                     liberty = true;
-                } else if self.cells[neighbor] == color && !seen.contains(&neighbor) {
-                    stack.push(neighbor);
+                } else if self.cells[neighbor] == color && !seen[neighbor] {
+                    seen[neighbor] = true;
+                    group.push(neighbor);
                 }
             }
         }
-        (seen.into_iter().collect(), liberty)
+        (group, liberty)
     }
     pub(super) fn apply(
         &mut self,
         played: Move,
         rules: &str,
-        history: &[(Vec<Option<Color>>, Color)],
+        history: &BoardHistory,
     ) -> Result<()> {
         if let Some(point) = played.point {
             if point.x >= self.size || point.y >= self.size {
@@ -124,6 +152,7 @@ impl Board {
                     self.cells[stone] = None;
                 }
             }
+            let history = history.reachable();
             let repeated = if matches!(rules, "japanese" | "korean") {
                 history.len() >= 2 && history[history.len() - 2].0 == self.cells
             } else {

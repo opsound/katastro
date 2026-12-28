@@ -199,12 +199,11 @@ impl Document {
     fn apply_node(&self, id: NodeId, board: &mut Board, history: &mut BoardHistory) -> Result<()> {
         let node = &self.nodes[id];
         if Self::apply_setup(node, board)? {
-            history.clear();
-            history.push((board.cells.clone(), board.next));
+            history.restart(board);
         }
         if let Some(played) = node.played {
             board.apply(played, &self.rules, history)?;
-            history.push((board.cells.clone(), board.next));
+            history.record(board);
         }
         Ok(())
     }
@@ -214,38 +213,33 @@ impl Document {
         mut visit: impl FnMut(NodeId, &Board),
     ) -> Result<(Board, BoardHistory)> {
         let mut board = self.empty_board();
-        let mut history = vec![(board.cells.clone(), board.next)];
+        let mut history = BoardHistory::default();
+        history.record(&board);
         for id in self.path(node)? {
             self.apply_node(id, &mut board, &mut history)?;
             visit(id, &board);
         }
         Ok((board, history))
     }
+    /// Replay each edge once, checking every variation against its own ko history.
     fn validate_tree(&self) -> Result<()> {
-        // Replay each edge once; only forks need independent board/history copies.
-        fn line(
-            doc: &Document,
-            mut id: NodeId,
-            mut board: Board,
-            mut history: BoardHistory,
-        ) -> Result<()> {
+        let board = self.empty_board();
+        let mut history = BoardHistory::default();
+        history.record(&board);
+        let mut forks = vec![(0, board, history.mark())];
+        while let Some((mut id, mut board, mark)) = forks.pop() {
+            history.rewind(mark);
             loop {
-                doc.apply_node(id, &mut board, &mut history)?;
-                match doc.nodes[id].children.as_slice() {
-                    [] => return Ok(()),
-                    [child] => id = *child,
-                    children => {
-                        for child in children {
-                            line(doc, *child, board.clone(), history.clone())?;
-                        }
-                        return Ok(());
-                    }
-                }
+                self.apply_node(id, &mut board, &mut history)?;
+                let Some((&next, others)) = self.nodes[id].children.split_first() else {
+                    break;
+                };
+                let mark = history.mark();
+                forks.extend(others.iter().map(|&fork| (fork, board.clone(), mark)));
+                id = next;
             }
         }
-        let board = self.empty_board();
-        let history = vec![(board.cells.clone(), board.next)];
-        line(self, 0, board, history)
+        Ok(())
     }
     pub fn board(&self, node: NodeId) -> Result<Board> {
         Ok(self.replay(node, |_, _| {})?.0)

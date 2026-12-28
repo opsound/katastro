@@ -1,6 +1,36 @@
 //! SGF decoding, import normalization, and export.
 use super::*;
-use sgf_parse::{SgfNode, SgfProp, go::Prop};
+use sgf_parse::{SgfProp, go::Prop};
+/// Far beyond any played game. The SGF library frees its nested nodes recursively,
+/// so a longer line could overflow a worker's stack and end the whole app.
+const MAX_LINE: usize = 5_000;
+/// Longest line of nodes, ignoring punctuation inside property values.
+fn longest_line(sgf: &str) -> usize {
+    let (mut depth, mut longest) = (0, 0);
+    let mut forks = Vec::new();
+    let mut bytes = sgf.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'[' => {
+                while let Some(byte) = bytes.next() {
+                    match byte {
+                        b'\\' => _ = bytes.next(),
+                        b']' => break,
+                        _ => {}
+                    }
+                }
+            }
+            b'(' => forks.push(depth),
+            b')' => depth = forks.pop().unwrap_or(depth),
+            b';' => {
+                depth += 1;
+                longest = longest.max(depth);
+            }
+            _ => {}
+        }
+    }
+    longest
+}
 pub fn normalize_rules(rules: &str) -> String {
     let lower = rules.to_ascii_lowercase();
     if lower.contains("jap") {
@@ -55,11 +85,13 @@ impl Document {
                 text.into_owned()
             }
         };
-        let roots = sgf_parse::go::parse(&text)?;
-        if roots.len() != 1 {
-            return Err("Open a single-game SGF; collections are not supported yet".into());
+        if longest_line(&text) > MAX_LINE {
+            return Err(format!("Games longer than {MAX_LINE} moves are not supported").into());
         }
-        let root = &roots[0];
+        let mut roots = sgf_parse::go::parse(&text)?;
+        let (Some(root), None) = (roots.pop(), roots.pop()) else {
+            return Err("Open a single-game SGF; collections are not supported yet".into());
+        };
         let size = match root.get_property("SZ") {
             Some(Prop::SZ((x, y))) if x == y => *x as usize,
             None => 19,
@@ -72,60 +104,6 @@ impl Document {
             size,
             ..Default::default()
         };
-        fn add(
-            doc: &mut Document,
-            source: &SgfNode<Prop>,
-            parent: Option<NodeId>,
-        ) -> Result<NodeId> {
-            let mut props = BTreeMap::new();
-            let mut played = None;
-            for prop in &source.properties {
-                let key = prop.identifier();
-                if matches!(prop, Prop::Invalid(_, _))
-                    && matches!(
-                        key.as_str(),
-                        "B" | "W" | "SZ" | "KM" | "AB" | "AW" | "AE" | "PL"
-                    )
-                {
-                    return Err(format!("Invalid SGF property {key}").into());
-                }
-                let mut values = unescape_values(&prop.to_string());
-                if matches!(key.as_str(), "AB" | "AW" | "AE") {
-                    values.sort();
-                }
-                if key == "B" || key == "W" {
-                    if played.is_some() {
-                        return Err("An SGF node cannot contain two moves".into());
-                    }
-                    played = Some(Move {
-                        color: if key == "B" {
-                            Color::Black
-                        } else {
-                            Color::White
-                        },
-                        point: Point::parse(values.first().ok_or("Missing move")?, doc.size)?,
-                    });
-                }
-                props.insert(key, values);
-            }
-            let id = doc.nodes.len();
-            doc.nodes.push(Node {
-                parent,
-                props,
-                played,
-                ..Default::default()
-            });
-            for child in &source.children {
-                let child = add(doc, child, Some(id))?;
-                doc.nodes[id].children.push(child);
-            }
-            Ok(id)
-        }
-        add(&mut doc, root, None)?;
-        doc.nodes[0].props.insert("CA".into(), vec!["UTF-8".into()]);
-        doc.rules = normalize_rules(doc.nodes[0].property("RU").unwrap_or("Chinese"));
-        doc.komi = doc.nodes[0].property("KM").unwrap_or("7.5").parse()?;
-        let source_komi = doc.komi;
         // Fox can emit duplicate AP properties in either order. Inspect parsed
         // root properties so comments and other applications cannot trigger this.
         let fox = root.properties.iter().any(|prop| {
@@ -137,6 +115,21 @@ impl Document {
                         .is_some_and(|name| name.eq_ignore_ascii_case("foxwq"))
                 })
         });
+        // Number nodes depth first with every main line before its variations.
+        let mut pending = vec![(root, None)];
+        while let Some((source, parent)) = pending.pop() {
+            let id = doc.nodes.len();
+            doc.nodes
+                .push(import_node(&source.properties, parent, size)?);
+            if let Some(parent) = parent {
+                doc.nodes[parent].children.push(id);
+            }
+            pending.extend(source.children.into_iter().rev().map(|c| (c, Some(id))));
+        }
+        doc.nodes[0].props.insert("CA".into(), vec!["UTF-8".into()]);
+        doc.rules = normalize_rules(doc.nodes[0].property("RU").unwrap_or("Chinese"));
+        doc.komi = doc.nodes[0].property("KM").unwrap_or("7.5").parse()?;
+        let source_komi = doc.komi;
         if fox {
             doc.komi = fox_komi(source_komi);
             if doc.komi != source_komi {
@@ -161,21 +154,72 @@ impl Document {
         Ok((doc, source_komi))
     }
     pub fn to_sgf(&self) -> String {
-        fn node(doc: &Document, id: NodeId) -> SgfNode<Prop> {
-            let n = &doc.nodes[id];
-            SgfNode::new(
-                n.props
-                    .iter()
-                    .map(|(key, values)| Prop::new(key.clone(), values.clone()))
-                    .collect(),
-                doc.ordered_children(id)
-                    .map(|child| node(doc, child))
-                    .collect(),
-                id == 0,
-            )
+        enum Step {
+            Node(NodeId),
+            Variation(NodeId),
+            Close,
         }
-        node(self, 0).serialize()
+        let mut sgf = String::new();
+        let mut pending = vec![Step::Variation(0)];
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Variation(id) => {
+                    sgf.push('(');
+                    pending.extend([Step::Close, Step::Node(id)]);
+                }
+                Step::Close => sgf.push(')'),
+                Step::Node(id) => {
+                    sgf.push(';');
+                    for (key, values) in &self.nodes[id].props {
+                        sgf.push_str(&Prop::new(key.clone(), values.clone()).to_string());
+                    }
+                    let children: Vec<_> = self.ordered_children(id).collect();
+                    if let [child] = children[..] {
+                        pending.push(Step::Node(child));
+                    } else {
+                        pending.extend(children.into_iter().rev().map(Step::Variation));
+                    }
+                }
+            }
+        }
+        sgf
     }
+}
+fn import_node(source: &[Prop], parent: Option<NodeId>, size: usize) -> Result<Node> {
+    let mut node = Node {
+        parent,
+        ..Default::default()
+    };
+    for prop in source {
+        let key = prop.identifier();
+        if matches!(prop, Prop::Invalid(_, _))
+            && matches!(
+                key.as_str(),
+                "B" | "W" | "SZ" | "KM" | "AB" | "AW" | "AE" | "PL"
+            )
+        {
+            return Err(format!("Invalid SGF property {key}").into());
+        }
+        let mut values = unescape_values(&prop.to_string());
+        if matches!(key.as_str(), "AB" | "AW" | "AE") {
+            values.sort();
+        }
+        if key == "B" || key == "W" {
+            if node.played.is_some() {
+                return Err("An SGF node cannot contain two moves".into());
+            }
+            node.played = Some(Move {
+                color: if key == "B" {
+                    Color::Black
+                } else {
+                    Color::White
+                },
+                point: Point::parse(values.first().ok_or("Missing move")?, size)?,
+            });
+        }
+        node.props.insert(key, values);
+    }
+    Ok(node)
 }
 fn unescape_values(property: &str) -> Vec<String> {
     let mut values = Vec::new();

@@ -332,6 +332,12 @@ fn import_validates_every_branch_with_independent_board_and_ko_history() {
     assert!(app.import(&source).unwrap_err().to_string().contains("Ko"));
     assert_eq!(serde_json::to_value(app.document()).unwrap(), saved);
     // A setup edit resets history on its own path and must not leak to siblings.
+    fs::write(
+        &source,
+        "(;SZ[5]RU[Japanese]AB[ab][ba][cb]AW[bb][ac][cc][bd]PL[B];B[bc](;AB[ee])(;W[bb]))",
+    )
+    .unwrap();
+    assert!(app.import(&source).unwrap_err().to_string().contains("Ko"));
     fs::write(&source, "(;SZ[5];B[aa](;AE[aa]PL[B];B[aa])(;W[bb]))").unwrap();
     app.import(&source).unwrap();
     assert_eq!(
@@ -490,4 +496,49 @@ fn simultaneous_reviews_preserve_branches_and_each_sessions_move_parent() {
     assert_eq!(doc.selected, reply);
     assert_eq!(doc.mainline, vec![0, 1, 2]);
     assert_eq!(fs::read_to_string(source).unwrap(), sgf);
+}
+
+/// A long line must reach the board, storage and export. Beyond the supported
+/// length the file is refused, whether or not the rest of it is well formed.
+#[test]
+fn very_long_games_round_trip_and_unreasonable_ones_are_refused_without_crashing() {
+    let temp = TempDir::new().unwrap();
+    let mut app = review(temp.path());
+    let passes = |count: usize| -> String {
+        (0..count)
+            .map(|i| if i % 2 == 0 { ";B[]" } else { ";W[]" })
+            .collect()
+    };
+    let source = fixture(temp.path(), &format!("(;SZ[9]{};B[ee])", passes(4_000)));
+    app.import(&source).unwrap();
+    let last = *app.document().unwrap().mainline.last().unwrap();
+    assert_eq!(last, 4_001);
+    app.select(last).unwrap();
+    app.play(Some(Point::new(0, 0))).unwrap();
+    let exported = temp.path().join("export.sgf");
+    app.export(&exported).unwrap();
+    let copy = katastro::Document::parse(&fs::read(&exported).unwrap()).unwrap();
+    assert_eq!(copy.nodes.len(), 4_003);
+    assert_eq!(
+        copy.board(4_002).unwrap().stone(Point::new(4, 4)),
+        Some(Color::Black)
+    );
+
+    for ending in [")", ""] {
+        let hostile = temp.path().join("hostile.sgf");
+        fs::write(&hostile, format!("(;SZ[9]{}{ending}", passes(200_000))).unwrap();
+        let error = app.import(&hostile).unwrap_err().to_string();
+        assert!(error.contains("moves"), "{error}");
+        assert_eq!(app.document().unwrap().nodes.len(), 4_003);
+    }
+
+    // Punctuation inside text is not game structure.
+    let comment = format!(
+        "(;SZ[9]C[{}\\]{}];B[ee])",
+        ";(".repeat(20_000),
+        ";(".repeat(20_000)
+    );
+    fs::write(&source, comment).unwrap();
+    app.import(&source).unwrap();
+    assert_eq!(app.document().unwrap().mainline.len(), 2);
 }
