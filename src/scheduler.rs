@@ -7,12 +7,37 @@ pub struct Target {
     pub node: NodeId,
     pub key: Fingerprint,
 }
+/// Why a search runs, which decides its engine priority and what may cancel it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    /// The first cheap look at the whole played line.
+    Coverage,
+    /// Deeper background searches.
+    Refinement,
+    /// The position on the board.
+    Interactive,
+}
+impl Purpose {
+    fn priority(self) -> i64 {
+        match self {
+            Self::Interactive => 100,
+            Self::Coverage => 0,
+            Self::Refinement => -10,
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Request {
     pub id: String,
     pub query: Value,
     pub targets: BTreeMap<usize, Vec<Target>>,
     pub visits: u64,
+    purpose: Purpose,
+}
+impl Request {
+    fn maps_ownership(&self) -> bool {
+        self.visits > 1 || self.purpose == Purpose::Interactive
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cancellation {
@@ -64,7 +89,7 @@ impl Scheduler {
             settings: AnalysisSettings::default(),
         }
     }
-    fn request(&mut self, nodes: &[NodeId], visits: u64, priority: i64) -> Result<Request> {
+    fn request(&mut self, nodes: &[NodeId], visits: u64, purpose: Purpose) -> Result<Request> {
         let last = *nodes.last().ok_or("Empty analysis request")?;
         let mut targets: BTreeMap<usize, Vec<Target>> = BTreeMap::new();
         for &node in nodes {
@@ -74,20 +99,21 @@ impl Scheduler {
         self.sequence += 1;
         let id = format!("{}-{}", self.generation, self.sequence);
         let turns: Vec<_> = targets.keys().copied().collect();
-        let mut query = self.doc.position(last)?.query(&id, &turns, visits)?;
-        query["priority"] = json!(priority);
-        query["includeOwnership"] = json!(visits > 1 || priority > 0);
-        query["includePolicy"] = json!(visits == 1);
-        query["analysisPVLen"] = json!(1);
-        if visits > 1 {
-            query["reportDuringSearchEvery"] = json!(0.2);
-        }
-        let request = Request {
+        let query = self.doc.position(last)?.query(&id, &turns, visits)?;
+        let mut request = Request {
             id,
             query,
             targets,
             visits,
+            purpose,
         };
+        request.query["priority"] = json!(purpose.priority());
+        request.query["includeOwnership"] = json!(request.maps_ownership());
+        request.query["includePolicy"] = json!(visits == 1);
+        request.query["analysisPVLen"] = json!(1);
+        if visits > 1 {
+            request.query["reportDuringSearchEvery"] = json!(0.2);
+        }
         self.inflight.insert(request.id.clone(), request.clone());
         Ok(request)
     }
@@ -101,8 +127,7 @@ impl Scheduler {
             if (current < self.limit() || missing_ownership)
                 && !self.unavailable(node)
                 && !self.inflight.values().any(|r| {
-                    r.query["includeOwnership"] == true
-                        && r.targets.values().flatten().any(|t| t.node == node)
+                    r.maps_ownership() && r.targets.values().flatten().any(|t| t.node == node)
                 })
             {
                 return self
@@ -117,14 +142,17 @@ impl Scheduler {
                                 .find(|v| *v > current)
                                 .unwrap_or(i64::MAX as u64)
                         },
-                        100,
+                        Purpose::Interactive,
                     )
                     .map(Some);
             }
         }
         // The initial multi-position coverage request stays cheap and uninterrupted.
         // Count unfinished positions, including individual turns of a shared query.
-        if self.inflight.values().any(|r| r.query["priority"] == 0)
+        if self
+            .inflight
+            .values()
+            .any(|r| r.purpose == Purpose::Coverage)
             || self.pending() >= self.settings.parallel_positions
         {
             return Ok(None);
@@ -149,7 +177,7 @@ impl Scheduler {
             return if ready.is_empty() {
                 Ok(None)
             } else {
-                self.request(&ready, 1, 0).map(Some)
+                self.request(&ready, 1, Purpose::Coverage).map(Some)
             };
         }
         // Existing peers finish, but don't add competition to quick foreground
@@ -157,7 +185,7 @@ impl Scheduler {
         if self
             .inflight
             .values()
-            .any(|r| r.query["priority"] == 100 && r.visits <= 64)
+            .any(|r| r.purpose == Purpose::Interactive && r.visits <= 64)
         {
             return Ok(None);
         }
@@ -184,10 +212,10 @@ impl Scheduler {
                 .take(self.settings.parallel_positions - self.pending())
                 .collect();
             if !nodes.is_empty() {
-                return self.request(&nodes, visits, -10).map(Some);
+                return self.request(&nodes, visits, Purpose::Refinement).map(Some);
             }
             if let Some(node) = (first_possible_variation..self.doc.nodes.len()).find(ready) {
-                return self.request(&[node], visits, -10).map(Some);
+                return self.request(&[node], visits, Purpose::Refinement).map(Some);
             }
             // Finish reusable coverage before deeper searches compete with its tail.
             if visits == 64 && self.inflight.values().any(|r| r.visits <= 64) {
@@ -247,7 +275,8 @@ impl Scheduler {
             }
         }
         if final_reply {
-            if (!self.doc.mainline.contains(&self.doc.selected) || request.query["priority"] == 100)
+            if (!self.doc.mainline.contains(&self.doc.selected)
+                || request.purpose == Purpose::Interactive)
                 && targets.iter().any(|t| t.node == self.doc.selected)
                 && self
                     .values
@@ -266,12 +295,16 @@ impl Scheduler {
     pub fn select(&mut self, doc: Document) -> Vec<Cancellation> {
         let quick = self.values.get(&doc.selected).is_none_or(|v| v.visits < 64);
         let mut canceled: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for request in self.inflight.values().filter(|r| r.query["priority"] != 0) {
+        for request in self
+            .inflight
+            .values()
+            .filter(|r| r.purpose != Purpose::Coverage)
+        {
             let turns: Vec<_> = request
                 .targets
                 .iter()
                 .filter_map(|(turn, targets)| {
-                    (request.query["priority"] == 100
+                    (request.purpose == Purpose::Interactive
                         || (quick && request.visits <= 8)
                         || targets.iter().any(|t| t.node == doc.selected))
                     .then_some(*turn)
@@ -290,7 +323,7 @@ impl Scheduler {
                 .inflight
                 .values()
                 .rev()
-                .filter(|r| r.query["priority"] != 0)
+                .filter(|r| r.purpose != Purpose::Coverage)
             {
                 if let Some(turn) = request.targets.keys().rev().find(|turn| {
                     canceled

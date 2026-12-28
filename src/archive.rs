@@ -187,7 +187,7 @@ impl Service {
             } else {
                 self.state.error = Some(error.to_string());
                 self.state.status = "Sync could not finish".into();
-                if error.to_string().contains("sign-in required") {
+                if let Some(http::Failure::SignInRequired(_)) = error.downcast_ref() {
                     self.needs_login = true;
                     self.password = None;
                 }

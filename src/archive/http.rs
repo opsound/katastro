@@ -2,12 +2,28 @@
 use super::Server;
 use crate::Result;
 use reqwest::{
-    Url,
+    StatusCode, Url,
     blocking::{Client, Response},
     redirect::Policy,
 };
 use std::{io::Read, time::Duration};
 
+/// Failures that change what a sync does next, beyond showing the message.
+#[derive(Debug)]
+pub(super) enum Failure {
+    SignInRequired(&'static str),
+    /// The server asked for fewer requests, so more downloads would only add load.
+    Overloaded(String),
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SignInRequired(message) => f.write_str(message),
+            Self::Overloaded(message) => f.write_str(message),
+        }
+    }
+}
+impl std::error::Error for Failure {}
 #[derive(Clone)]
 pub(super) struct Http {
     client: Client,
@@ -47,12 +63,18 @@ impl Http {
     }
     pub fn read(&self, response: Response) -> Result<Vec<u8>> {
         let server = self.server.label();
-        if !response.status().is_success() {
-            return Err(format!(
+        let status = response.status();
+        if !status.is_success() {
+            let message = format!(
                 "{server} returned HTTP {}; sync will retry",
-                response.status().as_u16()
-            )
-            .into());
+                status.as_u16()
+            );
+            return Err(match status {
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+                    Failure::Overloaded(message).into()
+                }
+                _ => message.into(),
+            });
         }
         const LIMIT: u64 = 16 * 1024 * 1024;
         let mut bytes = Vec::new();

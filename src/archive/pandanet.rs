@@ -1,6 +1,6 @@
 use super::{
     Cancellation, Game, Server,
-    http::Http,
+    http::{Failure, Http},
     remote::{Entry, Page},
 };
 use crate::{Result, digest};
@@ -125,10 +125,10 @@ impl Remote {
         }
         match response {
             ListResponse::Games(list) => Ok(list),
-            ListResponse::SignIn => Err(
-                "Pandanet sign-in required. Check your login or complete your Net Social Plaza profile."
-                    .into(),
-            ),
+            ListResponse::SignIn => Err(Failure::SignInRequired(
+                "Pandanet sign-in required. Check your login or complete your Net Social Plaza profile.",
+            )
+            .into()),
             ListResponse::Unrecognized { sgf_links } => {
                 let noun = if sgf_links == 1 { "link" } else { "links" };
                 Err(format!(

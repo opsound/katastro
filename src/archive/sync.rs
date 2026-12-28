@@ -1,5 +1,5 @@
 //! Bounded archive scanning, concurrent downloads, and retry policy.
-use super::*;
+use super::{http::Failure, *};
 use std::collections::{HashMap, HashSet};
 impl Service {
     pub(super) fn sync(
@@ -18,7 +18,7 @@ impl Service {
         }
         if self.state.server == Server::Pandanet && self.password.is_none() {
             self.needs_login = true;
-            return Err("Pandanet sign-in required to sync games".into());
+            return Err(Failure::SignInRequired("Pandanet sign-in required to sync games").into());
         }
         self.state.syncing = true;
         self.state.downloaded = 0;
@@ -118,8 +118,8 @@ impl Service {
                         Ok(()) => self.state.downloaded += 1,
                         Err(error) => {
                             let message = error.to_string();
-                            if message.contains("HTTP 429") || message.contains("HTTP 503") {
-                                backoff = Some(message.clone());
+                            if let Some(Failure::Overloaded(_)) = error.downcast_ref() {
+                                backoff = Some(error);
                             }
                             self.db.execute("INSERT INTO failures VALUES (?1,?2,?3,?4) ON CONFLICT(username,id) DO UPDATE SET message=excluded.message",params![self.state.username,entry.game.id,entry.game.date,message])?;
                             self.load_account()?;
@@ -128,8 +128,8 @@ impl Service {
                     }
                     progress(self.snapshot());
                 }
-                if let Some(message) = backoff {
-                    return Err(message.into());
+                if let Some(error) = backoff {
+                    return Err(error);
                 }
             }
             cancel.check()?;

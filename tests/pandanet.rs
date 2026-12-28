@@ -288,6 +288,29 @@ fn transient_failure_retries_on_schedule_without_refetching_finished_games() {
     assert_eq!(fixture.downloads(), 3);
 }
 
+/// A server that asks for fewer requests gets none for the rest of the page, while one
+/// missing game must not hold back the others.
+#[test]
+fn downloads_stop_when_the_server_is_overloaded_but_not_for_a_missing_game() {
+    for (status, expected) in [(429, 1), (503, 1), (404, 3)] {
+        let fixture = Fixture::new(move |r| {
+            if r.url.contains("mode=sgf") {
+                (status, String::new())
+            } else {
+                (200, page(1, 1, &[3, 2, 1]))
+            }
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = fixture.service(tmp.path(), Arc::new(Vault::default()));
+        s.set_parallel_downloads(1);
+        assert!(
+            s.execute(connect(), 100, &Cancellation::default(), &mut |_| {})
+                .is_err()
+        );
+        assert_eq!(fixture.downloads(), expected, "HTTP {status}");
+    }
+}
+
 #[test]
 fn valid_pandanet_game_rows_sync_without_english_headings() {
     let fixture = Fixture::new(|r| {
@@ -498,6 +521,22 @@ fn login_and_malformed_responses_are_errors_not_empty_archives() {
             fixture.requests.lock().unwrap().len(),
             1,
             "respect explicit login and maintenance responses"
+        );
+        // Only the player can fix a rejected password. Maintenance ends by itself.
+        let _ = s.execute(
+            Command::Tick,
+            1_000_000,
+            &Cancellation::default(),
+            &mut |_| {},
+        );
+        assert_eq!(
+            fixture.requests.lock().unwrap().len(),
+            if diagnostic == "sign-in required" {
+                1
+            } else {
+                2
+            },
+            "a later scheduled sync after: {diagnostic}"
         );
     }
     let fixture = Fixture::new(|r| {
