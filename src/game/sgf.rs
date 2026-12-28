@@ -16,6 +16,20 @@ pub fn normalize_rules(rules: &str) -> String {
     }
     .into()
 }
+/// Fox writes hundredths of a point, or of a stone under area counting. Convert the
+/// same encodings as KataGo's importer under any rules. Zero, handicap komi, unknown
+/// values and values already in points (including reimported exports) pass through.
+fn fox_komi(encoded: f64) -> f64 {
+    match encoded {
+        175.0 => 3.5,
+        225.0 | 450.0 => 4.5,
+        275.0 | 550.0 => 5.5,
+        325.0 | 650.0 => 6.5,
+        350.0 | 700.0 => 7.0,
+        375.0 | 750.0 => 7.5,
+        points => points,
+    }
+}
 impl Document {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Self::parse_with_source_komi(bytes).map(|(doc, _)| doc)
@@ -124,13 +138,7 @@ impl Document {
                 })
         });
         if fox {
-            // Known Fox encodings only; retain explicit zero/handicap komi and
-            // values already expressed in points (including reimported exports).
-            doc.komi = match (doc.rules.as_str(), source_komi) {
-                ("chinese", 375.0) => 7.5,
-                ("chinese", 325.0) | ("japanese", 650.0) => 6.5,
-                _ => source_komi,
-            };
+            doc.komi = fox_komi(source_komi);
             if doc.komi != source_komi {
                 doc.nodes[0]
                     .props
