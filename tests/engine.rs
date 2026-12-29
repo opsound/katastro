@@ -369,6 +369,7 @@ fn live_custom_analysis_settings_stop_at_the_requested_visit_limit() {
             max_visits: Some(100),
             parallel_positions: 2,
             threads_per_position: 2,
+            ..Default::default()
         },
     };
     let mut engine = Engine::spawn(&config).unwrap();

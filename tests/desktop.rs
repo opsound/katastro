@@ -111,3 +111,48 @@ fn desktop_opens_analyzes_and_saves_a_board_variation_through_the_worker() {
         harness.render().unwrap().save(path).unwrap();
     }
 }
+
+// Benefit: switching to another app reaches the analysis worker, and so does coming
+// back. A hidden window gets no fresh egui input, only its current viewport state, so
+// the app must read focus there or a hidden review would keep searching.
+#[test]
+fn leaving_the_window_rests_analysis_and_returning_continues_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("game.sgf");
+    std::fs::write(&source, b"(;SZ[9];B[cc];W[gg])").unwrap();
+    let model = temp.path().join("model");
+    std::fs::write(&model, b"fake").unwrap();
+    let mut config = EngineConfig {
+        analysis: Default::default(),
+        executable: env!("CARGO_BIN_EXE_katastro-test-engine").into(),
+        model,
+    };
+    config.analysis.away_minutes = Some(0);
+    let mut h = Harness::builder()
+        .with_size(eframe::egui::vec2(1200.0, 820.0))
+        .build_eframe(|cc| {
+            DesktopApp::new(
+                &cc.egui_ctx,
+                temp.path().join("reviews"),
+                temp.path().join("cache"),
+                config,
+                Some(source),
+            )
+        });
+    // Unlimited analysis never finishes, so only focus can stop it here.
+    for (focused, running) in [(true, true), (false, false), (true, true)] {
+        let viewports = &mut h.input_mut().viewports;
+        viewports.values_mut().next().unwrap().focused = Some(focused);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.state().state.running != running {
+            h.step();
+            assert!(
+                Instant::now() < deadline,
+                "focused={focused} but analysis running={}",
+                !running
+            );
+            std::thread::yield_now();
+        }
+    }
+    assert_eq!(h.state().state.coverage, (3, 3));
+}

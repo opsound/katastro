@@ -54,6 +54,7 @@ fn review_depth_is_bounded_persisted_and_reused_across_reopen_and_variations() {
         max_visits: Some(100),
         parallel_positions: 2,
         threads_per_position: 3,
+        ..Default::default()
     };
     let c = Client::spawn(
         temp.path().join("reviews"),
@@ -222,6 +223,7 @@ fn runtime_controls_reach_the_engine_and_reuse_existing_analysis() {
         max_visits: Some(100),
         parallel_positions: 2,
         threads_per_position: 3,
+        ..Default::default()
     };
     let mut engine = Engine::spawn(&cfg).unwrap();
     engine
@@ -297,6 +299,10 @@ fn invalid_settings_do_not_replace_saved_configuration_or_stop_running_review() 
             threads_per_position: 17,
             ..Default::default()
         },
+        AnalysisSettings {
+            away_minutes: Some(241),
+            ..Default::default()
+        },
     ];
     for analysis in invalid {
         let mut bad = cfg.clone();
@@ -338,6 +344,7 @@ fn training_uses_chosen_capacity_but_keeps_its_fixed_grading_budget() {
                 max_visits: Some(64),
                 parallel_positions: parallel,
                 threads_per_position: 1,
+                ..Default::default()
             })
             .unwrap();
         t.begin(

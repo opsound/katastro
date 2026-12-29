@@ -1,20 +1,50 @@
 //! Engine settings edit a local draft; the worker validates and saves it.
 use super::*;
+use crate::engine::AnalysisSettings;
+use std::ops::RangeInclusive;
 #[derive(Default)]
 pub(super) struct Settings {
     pub open: bool,
     pub executable: String,
     pub model: String,
-    analysis: crate::engine::AnalysisSettings,
+    analysis: AnalysisSettings,
+    // The numbers to offer while their limits are off.
     visit_limit: u64,
+    away_limit: u64,
+}
+/// A limit that can be turned off without forgetting its number.
+fn optional_limit(
+    ui: &mut egui::Ui,
+    limit: &mut Option<u64>,
+    number: &mut u64,
+    (toggle, label): (&str, &str),
+    range: RangeInclusive<u64>,
+    speed: f32,
+) {
+    let mut limited = limit.is_some();
+    ui.checkbox(&mut limited, toggle);
+    ui.add_enabled_ui(limited, |ui| {
+        ui.horizontal(|ui| {
+            let label = ui.label(label);
+            ui.add(egui::DragValue::new(number).range(range).speed(speed))
+                .labelled_by(label.id);
+        });
+    });
+    *limit = limited.then_some(*number);
 }
 impl Settings {
     pub fn show(&mut self, config: &EngineConfig) {
         self.executable = config.executable.to_string_lossy().into_owned();
         self.model = config.model.to_string_lossy().into_owned();
-        self.analysis = config.analysis.clone();
-        self.visit_limit = self.analysis.max_visits.unwrap_or(1024);
+        self.edit(config.analysis.clone());
         self.open = true;
+    }
+    fn edit(&mut self, analysis: AnalysisSettings) {
+        self.visit_limit = analysis.max_visits.unwrap_or(1024);
+        self.away_limit = analysis
+            .away_minutes
+            .unwrap_or(AnalysisSettings::DEFAULT_AWAY_MINUTES);
+        self.analysis = analysis;
     }
 }
 impl DesktopApp {
@@ -27,7 +57,7 @@ impl DesktopApp {
             .resizable(true)
             .vscroll(true)
             .default_width(580.0)
-            .default_height(700.0)
+            .default_height(750.0)
             .show(ui.ctx(), |ui| {
                 ui.label("Analysis runs locally. Your SGFs and reviews stay on this Mac.");
                 ui.add_space(12.0);
@@ -43,37 +73,40 @@ impl DesktopApp {
                 }
                 ui.add_space(12.0);
                 ui.strong("Review depth");
-                let mut limited = self.settings.analysis.max_visits.is_some();
-                if ui.checkbox(&mut limited, "Limit review analysis").changed() {
-                    self.settings.analysis.max_visits = limited.then_some(self.settings.visit_limit);
-                }
-                ui.add_enabled_ui(limited, |ui| {
-                    ui.horizontal(|ui| {
-                        let label = ui.label("Visits per position");
-                        if ui.add(egui::DragValue::new(&mut self.settings.visit_limit).range(crate::engine::AnalysisSettings::VISITS).speed(16))
-                            .labelled_by(label.id).changed() {
-                            self.settings.analysis.max_visits = Some(self.settings.visit_limit);
-                        }
-                    });
-                });
+                optional_limit(
+                    ui,
+                    &mut self.settings.analysis.max_visits,
+                    &mut self.settings.visit_limit,
+                    ("Limit review analysis", "Visits per position"),
+                    AnalysisSettings::VISITS,
+                    16.0,
+                );
                 ui.label("More visits allow a deeper search and take longer. The chart fills quickly before refinement. Unlimited analysis continues until paused.");
                 ui.add_space(12.0);
                 ui.strong("Compute use");
                 egui::Grid::new("engine-compute").spacing([20.0,8.0]).show(ui, |ui| {
                     let label = ui.label("Parallel positions");
-                    ui.add(egui::DragValue::new(&mut self.settings.analysis.parallel_positions).range(crate::engine::AnalysisSettings::POSITIONS)).labelled_by(label.id);
+                    ui.add(egui::DragValue::new(&mut self.settings.analysis.parallel_positions).range(AnalysisSettings::POSITIONS)).labelled_by(label.id);
                     ui.end_row();
                     let label = ui.label("Threads per position");
-                    ui.add(egui::DragValue::new(&mut self.settings.analysis.threads_per_position).range(crate::engine::AnalysisSettings::THREADS)).labelled_by(label.id);
+                    ui.add(egui::DragValue::new(&mut self.settings.analysis.threads_per_position).range(AnalysisSettings::THREADS)).labelled_by(label.id);
                     ui.end_row();
                 });
                 ui.label("Parallel positions spreads work across the game. Threads per position assigns more CPU work to each search. Higher settings are not always faster.");
                 ui.label(format!("Up to {} search threads; GPU batch size adjusts automatically.", self.settings.analysis.parallel_positions * self.settings.analysis.threads_per_position));
                 ui.label("Training shares these compute settings and keeps its fixed grading depth.");
+                optional_limit(
+                    ui,
+                    &mut self.settings.analysis.away_minutes,
+                    &mut self.settings.away_limit,
+                    ("Pause analysis while you are away", "Minutes away before pausing"),
+                    AnalysisSettings::AWAY_MINUTES,
+                    0.2,
+                );
+                ui.label("You are away while another app is in front. Review and library analysis continue when you return.");
                 ui.add_space(12.0);
                 if ui.button("Restore analysis defaults").clicked() {
-                    self.settings.analysis = Default::default();
-                    self.settings.visit_limit = 1024;
+                    self.settings.edit(Default::default());
                 }
                 ui.label("Saving pauses review analysis. Choose Analyze to resume. Compatible cached results are retained.");
                 ui.add_space(12.0);

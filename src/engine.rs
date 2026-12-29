@@ -25,6 +25,8 @@ pub struct AnalysisSettings {
     pub max_visits: Option<u64>,
     pub parallel_positions: usize,
     pub threads_per_position: usize,
+    /// Minutes without focus before searches stop; none lets them continue.
+    pub away_minutes: Option<u64>,
 }
 impl Default for AnalysisSettings {
     fn default() -> Self {
@@ -32,6 +34,7 @@ impl Default for AnalysisSettings {
             max_visits: None,
             parallel_positions: DEFAULT_PARALLEL_POSITIONS,
             threads_per_position: 1,
+            away_minutes: Some(Self::DEFAULT_AWAY_MINUTES),
         }
     }
 }
@@ -39,6 +42,8 @@ impl AnalysisSettings {
     pub(crate) const VISITS: RangeInclusive<u64> = MIN_CACHE_VISITS..=1_048_576;
     pub(crate) const POSITIONS: RangeInclusive<usize> = 1..=32;
     pub(crate) const THREADS: RangeInclusive<usize> = 1..=16;
+    pub(crate) const AWAY_MINUTES: RangeInclusive<u64> = 0..=240;
+    pub(crate) const DEFAULT_AWAY_MINUTES: u64 = 10;
     pub fn validate(&self) -> Result<()> {
         if self.max_visits.is_some_and(|v| !Self::VISITS.contains(&v)) {
             return Err(
@@ -50,6 +55,12 @@ impl AnalysisSettings {
         }
         if !Self::THREADS.contains(&self.threads_per_position) {
             return Err("Threads per position must be between 1 and 16".into());
+        }
+        if self
+            .away_minutes
+            .is_some_and(|m| !Self::AWAY_MINUTES.contains(&m))
+        {
+            return Err("Minutes away before pausing must be between 0 and 240, or off".into());
         }
         Ok(())
     }

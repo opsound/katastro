@@ -1051,3 +1051,13 @@ Giving archive failures types showed that two sync decisions had no test: stoppi
 One change still survives. Removing the scheduler's explicit wait for the first coverage request fails no test, because positions without a score already hold back other work.
 
 All six real-engine checks passed on KataGo 1.19.0 after the last change, and no temporary engine configuration files were left behind.
+
+## Resting while the user is away
+
+Review and library analysis stop after the app has been without focus for a chosen time, 10 minutes by default, and continue when the user returns. The worker tests send the time the user left, so they need no sleeps. They cover staying active one minute before the limit, ending the engine's searches at the limit, keeping the chart, continuing on the same engine, leaving an explicit pause alone, holding library work that a sync adds, analyzing a game opened from another app, turning the setting off, and keeping an error on screen. A desktop test changes only the window's focus state and follows the worker. The settings test types a new time, turns the pause off, reopens the app, and restores the defaults.
+
+Six tests failed before the change: three in the worker, one on the desktop, and two for the setting. The tests for a dropped game and for turning the setting off already passed, since nothing rested yet. The error test was added afterwards. Sixteen temporary changes each failed at least one test, including those three.
+
+The new rows first pushed **Save engine settings** below the pane's visible area. The existing file-dialog test caught it, and the pane now opens tall enough. The full suite passes with 282 tests.
+
+A manual check drove the worker with real KataGo 1.19.0 (Metal) on a synthetic 61-position 19×19 game. GPU use was 92–93% while analyzing and 0–4% while resting, when the engine process used no measurable CPU in 5 seconds. The worker stopped 44 ms after being told of a 10-minute absence. After the return the same process was searching again within 44 ms, with all 61 evaluations kept. Losing and regaining focus in the packaged app's real window has not been checked for a full rest.

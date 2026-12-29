@@ -30,7 +30,7 @@ open local/Katastro.app
 
 An offline rebuild can use the populated Cargo and runtime caches with `KATASTRO_OFFLINE=1 cargo build --locked --offline`. The runtime archive lives in `~/Library/Caches/Katastro/build-runtime`. Set `KATASTRO_RUNTIME_CACHE` to use a different directory. The engine and models are GitHub Release assets. Their pinned source recipe and checksums live in `runtime/`. The repository contains no submodules or engine/model binaries.
 
-**Engine** lets you override the bundled executable or review model and adjust search effort and parallelism. [Engine settings](docs/engine-settings.md)
+**Engine** lets you override the bundled executable or review model and adjust search effort and parallelism. Analysis pauses after another app has been in front for 10 minutes and continues when you return; change the time or turn it off there. [Engine settings](docs/engine-settings.md)
 
 ## Play against AI
 

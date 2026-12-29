@@ -34,6 +34,8 @@ pub enum Command {
     SuspendForPlay,
     BrowseGames(bool),
     SetLibraryAnalysis(bool),
+    /// When the app lost focus; none once the user is back.
+    Away(Option<Instant>),
     Configure(EngineConfig),
     SaveGameStatistics(crate::archive::StatisticsSettings),
     PrepareTrainingLibraries(Vec<(String, Vec<PathBuf>)>),
@@ -133,6 +135,10 @@ struct Worker {
     unsupported_mainline: bool,
     browsing_games: bool,
     discovery: discovery::Discovery,
+    /// When the app lost focus; none while the user is here.
+    away_since: Option<Instant>,
+    /// The review was stopped by the user's absence, so their return restarts it.
+    resume_review: bool,
 }
 fn ensure_engine<'a>(
     slot: &'a mut Option<(EngineProfile, Engine)>,
@@ -175,6 +181,8 @@ impl Worker {
             unsupported_mainline: false,
             browsing_games: false,
             discovery: discovery::Discovery::new(reviews, cache),
+            away_since: None,
+            resume_review: false,
         })
     }
     fn publish(&self, publish: &impl Fn(Snapshot)) {
@@ -215,15 +223,48 @@ impl Worker {
         self.discovery.pause();
         self.state.preparing_training = false;
     }
-    fn pause(&mut self) {
-        self.discovery.pause();
-        self.state.preparing_training = false;
+    fn stop_review(&mut self) {
         if let Some(scheduler) = self.scheduler.take() {
             self.state.values = scheduler.values;
         }
         self.terminate_searches();
         self.state.running = false;
+    }
+    fn pause(&mut self) {
+        self.discovery.pause();
+        self.state.preparing_training = false;
+        self.stop_review();
+        self.resume_review = false;
         self.state.status = "Analysis paused · variations autosave".into();
+    }
+    /// The user has been away long enough for searches to stop.
+    fn resting(&self) -> bool {
+        let limit = self.state.config.analysis.away_minutes;
+        self.away_since
+            .zip(limit)
+            .is_some_and(|(since, minutes)| since.elapsed().as_secs() / 60 >= minutes)
+    }
+    /// Stop work nobody is waiting for, and continue it when the user returns.
+    fn rest_while_away(&mut self) -> bool {
+        if self.resting() {
+            if !self.state.running && self.discovery.trainer.is_none() {
+                return false;
+            }
+            if self.state.running {
+                self.stop_review();
+                self.resume_review = true;
+            }
+            self.requeue_library();
+            self.state.status = "Analysis paused while you're away · resumes on return".into();
+            return true;
+        }
+        if !self.resume_review {
+            return false;
+        }
+        if let Err(error) = self.start() {
+            self.fail(error);
+        }
+        true
     }
     fn library_analysis(&mut self, enabled: bool) {
         self.state.library_paused = !enabled;
@@ -242,14 +283,18 @@ impl Worker {
         self.interrupt_library();
         self.discovery.libraries(libraries);
     }
-    fn prioritize_review(&mut self) {
+    /// Stop screening the library now and start over later, reusing cached results.
+    fn requeue_library(&mut self) {
         if self.discovery.trainer.is_some() {
             self.interrupt_library();
             self.discovery.resume();
         }
     }
     fn start(&mut self) -> Result<()> {
-        self.prioritize_review();
+        self.resume_review = false;
+        // Asking for analysis from another app, as by dropping a game here, is not absence.
+        self.away_since = self.away_since.map(|_| Instant::now());
+        self.requeue_library();
         let doc = self.review.document().cloned().ok_or("Open an SGF first")?;
         let profile = Engine::profile(&self.state.config)?;
         let mut values = self.review.cached_analysis(&profile)?;
@@ -282,7 +327,7 @@ impl Worker {
     }
     fn changed_selection(&mut self) -> Result<()> {
         if self.scheduler.is_some() {
-            self.prioritize_review();
+            self.requeue_library();
         }
         if let Some(scheduler) = self.scheduler.as_mut() {
             let doc = self.review.document().cloned().ok_or("Open an SGF first")?;
@@ -300,7 +345,7 @@ impl Worker {
         Ok(())
     }
     fn command(&mut self, command: Command) -> Result<()> {
-        if !matches!(command, Command::BrowseGames(_)) {
+        if !matches!(command, Command::BrowseGames(_) | Command::Away(_)) {
             self.state.error = None;
         }
         match command {
@@ -431,6 +476,7 @@ impl Worker {
                 self.state.status =
                     "Engine settings saved · cached review remains available".into();
             }
+            Command::Away(since) => self.away_since = since,
             Command::Shutdown => {}
             Command::PrepareTraining { games, account } => {
                 self.update_libraries(vec![(account, games)])
@@ -567,6 +613,7 @@ impl Worker {
             }
             if !self.state.library_paused
                 && !self.state.running
+                && !self.resting()
                 && (self.review.document().is_none() || self.browsing_games)
             {
                 if let Some(profile) = self.discovery.start_idle(&self.state.config)?
@@ -631,6 +678,7 @@ impl Worker {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             dirty |= self.poll_engine();
+            dirty |= self.rest_while_away();
             dirty |= self.refine();
             dirty |= self.prepare_training();
             if dirty && last_publish.elapsed() >= Duration::from_millis(30) {

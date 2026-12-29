@@ -11,6 +11,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
+    time::Instant,
 };
 mod library;
 mod opponent;
@@ -48,6 +49,7 @@ pub struct DesktopApp {
     library: library::Library,
     sound: sound::StoneSound,
     mute_override: Option<bool>,
+    focused: bool,
     browsing_games: bool,
     settings: settings::Settings,
     opponent: Option<opponent::OpponentView>,
@@ -169,6 +171,7 @@ impl DesktopApp {
             client,
             sound: Default::default(),
             mute_override: None,
+            focused: true,
             settings: Default::default(),
             opponent: None,
             dialogs: services.dialogs,
@@ -285,6 +288,16 @@ impl DesktopApp {
     }
 }
 impl eframe::App for DesktopApp {
+    /// Runs even while the window is hidden, unlike `ui`.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Hidden windows keep their last input, so `input.focused` can be out of date.
+        let focused = ctx.input(|input| input.viewport().focused) != Some(false);
+        if self.focused != focused {
+            self.focused = focused;
+            let since = (!focused).then(Instant::now);
+            let _ = self.client.send(Command::Away(since));
+        }
+    }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let mut config_changed = false;
         while let Ok(mut state) = self.client.snapshots.try_recv() {

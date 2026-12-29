@@ -67,6 +67,9 @@ fn settings_controls_save_drive_analysis_reopen_and_restore_defaults() {
     number(&mut h, "Visits per position", "100");
     number(&mut h, "Parallel positions", "2");
     number(&mut h, "Threads per position", "3");
+    h.get_by_label("Minutes away before pausing").scroll_to_me();
+    h.run();
+    number(&mut h, "Minutes away before pausing", "25");
     h.get_by_label("Save engine settings").scroll_to_me();
     h.run();
     h.get_by_label("Save engine settings").click();
@@ -75,6 +78,7 @@ fn settings_controls_save_drive_analysis_reopen_and_restore_defaults() {
     });
     assert_eq!(h.state().state.config.analysis.parallel_positions, 2);
     assert_eq!(h.state().state.config.analysis.threads_per_position, 3);
+    assert_eq!(h.state().state.config.analysis.away_minutes, Some(25));
     h.state()
         .client
         .send(Command::OpenAndAnalyze(source))
@@ -109,12 +113,33 @@ fn settings_controls_save_drive_analysis_reopen_and_restore_defaults() {
             .numeric_value(),
         Some(3.0)
     );
+    assert_eq!(
+        h.get_by_label("Minutes away before pausing")
+            .accesskit_node()
+            .numeric_value(),
+        Some(25.0)
+    );
     if let Some(path) = std::env::var_os("KATASTRO_ENGINE_SETTINGS_PREVIEW") {
         h.render()
             .unwrap()
             .save(std::path::PathBuf::from(path))
             .unwrap();
     }
+    h.get_by_label("Pause analysis while you are away")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("Pause analysis while you are away").click();
+    h.run();
+    h.get_by_label("Save engine settings").scroll_to_me();
+    h.run();
+    h.get_by_label("Save engine settings").click();
+    wait(&mut h, |app| {
+        app.state.config.analysis.away_minutes.is_none()
+    });
+    h.get_by_label("Engine settings").click();
+    h.run();
+    h.get_by_label("Restore analysis defaults").scroll_to_me();
+    h.run();
     h.get_by_label("Restore analysis defaults").click();
     h.run();
     h.get_by_label("Save engine settings").scroll_to_me();
